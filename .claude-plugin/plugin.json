@@ -1,7 +1,7 @@
 {
   "name": "principal-software-engineer",
   "description": "Teaches Claude to work like a principal software engineer: design before code, explicit request boundaries, failure taxonomies, typed code, tests that pin the change, low-cardinality observability, small safe infrastructure, LLM verification with deterministic guards, and one behaviour per merge request. Ten skills distilled from the public working patterns of a practising principal engineer and generalised for any team and stack.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": {
     "name": "principal-software-engineer-plugin contributors"
   },

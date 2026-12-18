@@ -6,26 +6,27 @@ the happy path, typed code, tests that pin the change, low-cardinality
 observability, small safe infrastructure, deterministic guards before LLM
 verification, and one behaviour per merge request.
 
-Ten skills distilled from the working patterns of a practising principal
-engineer, generalised for any team and any stack.
+Ten skills distilled from a principal engineer's working history and
+generalised; company and product names removed. Examples use a Python/AWS stack
+— every skill has a How to adapt section for another stack.
 
 ## What changes in Claude
 
-Without this plugin, Claude knows Python, Pydantic, AWS and pytest. What it
-does not have by default are the reflexes below.
+Without this plugin, Claude knows the syntax and APIs. What it does not have by
+default are the reflexes below.
 
 | Reflex | Without the plugin | With the plugin |
 | --- | --- | --- |
-| Error handling | `try/except: log and continue` everywhere | Classify **fatal** (re-raise → retry → DLQ) vs **non-fatal** (log + metric + continue) before writing the catch |
+| Error handling | `try/catch: log and continue` everywhere | Classify **fatal** (re-raise → retry → DLQ) vs **non-fatal** (log + metric + continue) before writing the catch |
 | Pipelines | Special cases stacked on the happy path | Chain-of-responsibility with `STOP` semantics; finalization chain always runs; guardrails run **last** |
 | Ownership | Rules copied across services | The owning service decides; move the rule, delete the copy |
-| Boundaries | `dict` threaded through functions | Pydantic at the edge, `extra="ignore"`, explicit null coercion (`or []`, `or {}`) |
-| Observability | High-cardinality dimensions, metrics in loops | Low-cardinality dimensions only; `trace_id` as metadata; handler metrics from the base class |
-| Tests | Happy path, `assert_called`, patched at the definition site | Gherkin scenarios, exact contracts, production-shaped fixtures, failure paths, the test that would have caught it |
+| Boundaries | Raw dictionaries and strings threaded through functions | Validated model at the edge: unknown fields ignored, nulls coerced explicitly (`or []`, `or {}`) |
+| Observability | High-cardinality dimensions, metrics in loops | Low-cardinality dimensions only; trace id as metadata; handler metrics from the base class |
+| Tests | Happy path only, asserting on mock calls, patching at the definition site | Scenarios, exact contracts, production-shaped fixtures, failure paths, the test that would have caught it |
 | Review | "Looks fine" | Question-first: ownership, sequencing, nullable fields, exact tests, right base branch |
-| Delivery | One giant MR | One behaviour per MR, `Problem: / Solution:`, docs in the same MR, measured numbers |
-| LLM | The model decides first | Deterministic layers first; the LLM verifies and cites rules; golden sets are sacred |
-| Infrastructure | `terraform apply`, guessed autoscaling | The wrapper tool, modules first, `mock_outputs`, tags on everything, numbers after a load test |
+| Delivery | One giant change request | One behaviour per change request, `Problem: / Solution:`, docs in the same change, measured numbers |
+| LLM | The model decides first | Deterministic layers first; the LLM verifies and cites rules; golden sets are fixed |
+| Infrastructure | Direct apply, guessed autoscaling | The wrapper tool, modules first, mocked outputs, tags on everything, numbers after a load test |
 
 ## The skills
 
@@ -33,15 +34,15 @@ Each skill is surfaced as `principal-software-engineer:<name>`.
 
 | Skill | Load it when |
 | --- | --- |
-| `playbook` | Starting any task in this style: who the archetype is, the loop, the 21 non-negotiables, routing |
-| `coding` | Writing or refactoring Python: Pydantic v2, typing, handlers, nulls, errors, config, seams |
+| `playbook` | Starting any task in this style: the archetype, the loop, the 21 non-negotiables, routing |
+| `coding` | Writing or refactoring code: typed boundaries, models, handlers, nulls, errors, config, seams (Python/AWS examples) |
 | `system-design` | Designing a service, pipeline, API, event flow, failure modes, scale/cost |
-| `testing` | Writing, fixing or reviewing pytest suites: Gherkin scenarios, fixtures, mocks, regressions |
-| `code-review` | Reviewing an MR/PR or writing review comments; when to approve |
-| `observability` | EMF metrics, structlog logs, dashboards, alarms, audit records |
-| `infrastructure` | Terraform modules, Terragrunt environments, AWS resources, CI/CD, Docker, deploy scripts |
-| `llm-verification` | DSPy signatures/modules, prompt rules, program optimisation, model upgrades, evals |
-| `delivery` | Branches, MR/PR text, releases, README/ADR/rules docs, commit messages |
+| `testing` | Writing, fixing or reviewing test suites: scenarios, fixtures, mocks, regressions (pytest examples) |
+| `code-review` | Reviewing a change request or writing review comments; when to approve |
+| `observability` | Metrics, structured logs, dashboards, alarms, audit records (Python/AWS examples) |
+| `infrastructure` | Infrastructure modules, environments, cloud resources, CI/CD, Docker, deploy scripts (Terraform/AWS examples) |
+| `llm-verification` | Prompts, model verification, rule-based guardrails, program optimisation, model upgrades, evals (DSPy examples) |
+| `delivery` | Branches, change-request text, releases, README/ADR/rules docs, commit messages |
 | `domain-glossary` | Naming the things precisely in a record-matching / entity-resolution / verification domain, or building a glossary for your own domain |
 
 Start with `playbook`; it routes you to the rest.
@@ -51,6 +52,14 @@ Start with `playbook`; it routes you to the rest.
 Paths below are relative to the repo root unless prefixed with `~/` (your home
 directory). After installing, reload the harness or start a new session so the
 skills appear in its skill list.
+
+**Windows:** run the bash commands from WSL or Git Bash; `scripts/install.sh`
+requires bash. In PowerShell, use the same harness→directory table with:
+
+```powershell
+New-Item -ItemType Directory -Force -Path '<skills-dir>'
+Copy-Item -Recurse -Force 'skills\*' '<skills-dir>'
+```
 
 Clone once and reuse the folder:
 
@@ -85,40 +94,78 @@ claude plugin install principal-software-engineer@principal-software-engineer-pl
 Verify with `claude plugin list` — you should see
 `principal-software-engineer` and its 10 skills.
 
-### Claude Code — skills directory (no plugin)
+### Skills folders — one copy recipe
 
-Claude Code reads `.claude/skills/<name>/SKILL.md` (project) and
-`~/.claude/skills/<name>/SKILL.md` (personal). It does **not** read
-`.agents/skills/` — copy here as well if you also use another harness.
-
-```bash
-# personal — every project on this machine
-mkdir -p ~/.claude/skills
-cp -R skills/* ~/.claude/skills/
-
-# project — committed with the repository
-mkdir -p .claude/skills
-cp -R skills/* .claude/skills/
-```
-
-### Universal skills directory (`.agents/skills/`)
-
-Codex, Cursor, Gemini CLI, GitHub Copilot CLI, OpenCode, Kilo Code, Roo Code,
-Zed, goose, Windsurf/Devin Desktop and Cline read `.agents/skills/` (project)
-and `~/.agents/skills/` (personal) next to their own folders.
+Every harness in this table supports the Agent Skills format and reads
+`<skills-dir>/<skill-name>/SKILL.md`. Copy each folder with the same recipe,
+keeping the skill name equal to the folder name:
 
 ```bash
-# personal
-mkdir -p ~/.agents/skills
-cp -R skills/* ~/.agents/skills/
-
-# project
-mkdir -p .agents/skills
-cp -R skills/* .agents/skills/
+# run from your project root; use the Personal path from the table for
+# personal scope
+mkdir -p <skills-dir>
+cp -R skills/* <skills-dir>/
 ```
 
-If the team also uses Claude Code, add the `.claude/skills/` copy above, or
-symlink `.claude/skills -> .agents/skills` where the harness supports it.
+| Harness | Project `skills-dir` | Personal `skills-dir` |
+| --- | --- | --- |
+| Claude Code (no plugin) | `.claude/skills/` | `~/.claude/skills/` |
+| Universal `.agents/skills/` | `.agents/skills/` | `~/.agents/skills/` |
+| Cursor | `.cursor/skills/` | `~/.cursor/skills/` |
+| OpenAI Codex | `.agents/skills/` (also `.codex/skills/`) | `~/.agents/skills/` |
+| Gemini CLI | `.gemini/skills/` (accepts `.agents/skills/`) | `~/.gemini/skills/` |
+| Windsurf / Devin Desktop | `.windsurf/skills/` (legacy), `.devin/skills/`, `.agents/skills/` | `~/.codeium/windsurf/skills/` or `~/.config/devin/skills/` |
+| Cline | `.cline/skills/` (also `.clinerules/skills/`, `.claude/skills/`) | `~/.cline/skills/` |
+| GitHub Copilot CLI | `.github/skills/` or `.agents/skills/` | `~/.copilot/skills/` |
+| OpenCode | `.opencode/skills/` or `.agents/skills/` | `~/.config/opencode/skills/` |
+| Continue | `.continue/skills/` | `~/.continue/skills/` |
+
+Or let the script write them for you (add `--global` for personal scope):
+
+```bash
+./scripts/install.sh claude      # Claude Code skills directory
+./scripts/install.sh agents      # universal .agents/skills/
+./scripts/install.sh cursor      # Cursor
+./scripts/install.sh codex       # OpenAI Codex
+./scripts/install.sh gemini      # Gemini CLI
+./scripts/install.sh copilot     # GitHub Copilot CLI
+./scripts/install.sh windsurf    # Windsurf / Devin Desktop
+./scripts/install.sh cline       # Cline
+./scripts/install.sh opencode    # OpenCode
+./scripts/install.sh continue    # Continue
+```
+
+#### Harness-specific notes
+
+- **Universal `.agents/skills/`**: Codex, Cursor, Gemini CLI, GitHub Copilot
+  CLI, OpenCode, Kilo Code, Roo Code, Zed, goose, Windsurf/Devin Desktop and
+  Cline read it. If the team also uses Claude Code, add the `.claude/skills/`
+  copy above, or symlink `.claude/skills -> .agents/skills` where the harness
+  supports it.
+- **Cursor**: reads `.cursor/skills/` (project), `~/.cursor/skills/` (personal)
+  and also `.agents/skills/` and `.claude/skills/`. Prefer **copies, not
+  symlinks** (Cursor's skill discovery has historically ignored symlinks).
+- **OpenAI Codex**: reads `.agents/skills/` in every folder from where you
+  launch up to the repo root, and `~/.agents/skills/` globally.
+  `.codex/skills/` is also recognised. Codex can also install skills with
+  `$skill-installer` or list them with `/skills`.
+- **Gemini CLI**: reads `.gemini/skills/` (workspace) and
+  `~/.gemini/skills/` (user), and accepts `.agents/skills/` as an alias.
+  Gemini CLI also has its own installer: `gemini skills install` with a git URL
+  or a local folder, or `/skills link` inside a session.
+- **Windsurf / Devin Desktop**: Windsurf (now documented as Devin Desktop)
+  reads `.windsurf/skills/` (legacy), `.devin/skills/` and `.agents/skills/` in
+  the project; `~/.codeium/windsurf/skills/` or `~/.config/devin/skills/` (or
+  `~/.agents/skills/`) for the user.
+- **Cline**: reads `.cline/skills/` (recommended), `.clinerules/skills/` and
+  `.claude/skills/` in the project; `~/.cline/skills/` globally.
+- **GitHub Copilot CLI**: reads `.agents/skills/` and `.github/skills/` in the
+  project and `~/.copilot/skills/` globally. It also has `gh skill` (search,
+  install, update, publish) and `/skills list` in the CLI.
+- **OpenCode**: reads `.agents/skills/` or `.opencode/skills/` in the project,
+  and `~/.config/opencode/skills/` globally.
+- **Continue**: reads `.continue/skills/` in the project and
+  `~/.continue/skills/` globally.
 
 Or use the cross-agent CLI (detects your installed agents and writes to their
 folders):
@@ -127,106 +174,29 @@ folders):
 npx skills add stabgan/principal-software-engineer-plugin
 ```
 
-### Cursor
+### AGENTS.md-only harnesses
 
-Cursor reads `.cursor/skills/` (project), `~/.cursor/skills/` (personal) and
-also `.agents/skills/` and `.claude/skills/`. Prefer **copies, not symlinks**
-(Cursor's skill discovery has historically ignored symlinks).
-
-```bash
-mkdir -p .cursor/skills
-cp -R skills/* .cursor/skills/
-```
-
-### OpenAI Codex
-
-Codex reads `.agents/skills/` in every folder from where you launch up to the
-repo root, and `~/.agents/skills/` globally. `.codex/skills/` is also
-recognised.
+Some harnesses read a single `AGENTS.md` instead of `SKILL.md` folders.
+`harnesses/AGENTS.md` is the compact entry point: copy it to a project
+`AGENTS.md`, or pass it as context where the harness accepts a context file.
+It points to `skills/<name>/SKILL.md` for the full guidance.
 
 ```bash
-mkdir -p .agents/skills
-cp -R skills/* .agents/skills/
-# or, global:
-mkdir -p ~/.agents/skills && cp -R skills/* ~/.agents/skills/
+cp harnesses/AGENTS.md ./AGENTS.md
 ```
 
-Codex can also install skills with `$skill-installer` or list them with
-`/skills`.
-
-### Gemini CLI
-
-Gemini CLI reads `.gemini/skills/` (workspace) and `~/.gemini/skills/` (user),
-and accepts `.agents/skills/` as an alias.
-
-```bash
-mkdir -p .gemini/skills
-cp -R skills/* .gemini/skills/
-# or, user scope:
-mkdir -p ~/.gemini/skills && cp -R skills/* ~/.gemini/skills/
-```
-
-Gemini CLI also has its own installer: `gemini skills install` with a git URL
-or a local folder, or `/skills link` inside a session.
-
-### Windsurf / Devin Desktop
-
-Windsurf (now documented as Devin Desktop) reads `.windsurf/skills/` (legacy),
-`.devin/skills/` and `.agents/skills/` in the project; `~/.codeium/windsurf/skills/`
-or `~/.config/devin/skills/` (or `~/.agents/skills/`) for the user.
-
-```bash
-mkdir -p .windsurf/skills
-cp -R skills/* .windsurf/skills/
-```
-
-### Cline
-
-Cline reads `.cline/skills/` (recommended), `.clinerules/skills/` and
-`.claude/skills/` in the project; `~/.cline/skills/` globally.
-
-```bash
-mkdir -p .cline/skills
-cp -R skills/* .cline/skills/
-```
-
-### GitHub Copilot CLI
-
-Copilot CLI reads `.agents/skills/` and `.github/skills/` in the project and
-`~/.copilot/skills/` globally. It also has `gh skill` (search, install, update,
-publish) and `/skills list` in the CLI.
-
-```bash
-mkdir -p .github/skills
-cp -R skills/* .github/skills/
-```
-
-### OpenCode
-
-OpenCode reads `.agents/skills/` or `.opencode/skills/` in the project, and
-`~/.config/opencode/skills/` globally.
-
-```bash
-mkdir -p .opencode/skills
-cp -R skills/* .opencode/skills/
-```
-
-### Continue
-
-Continue reads `.continue/skills/` in the project and `~/.continue/skills/`
-globally.
-
-```bash
-mkdir -p .continue/skills
-cp -R skills/* .continue/skills/
-```
+`./scripts/install.sh agents-md` copies `harnesses/AGENTS.md` only when
+`AGENTS.md` does not exist in the project; if one exists, it prints a note and
+leaves it untouched. Merge by hand if you want its rules alongside your
+existing `AGENTS.md`. If the harness also loads `SKILL.md` folders, use the
+skills install above instead.
 
 ### Aider — conventions file, not skills
 
 Aider has no `SKILL.md` folder. It loads a conventions file with `--read` or
-`/read`. [harnesses/aider/CONVENTIONS.md](harnesses/aider/CONVENTIONS.md) is a
-compact adaptation: it holds the loop, the non-negotiables and a pointer to the
-skills.
+`/read`; [harnesses/aider/CONVENTIONS.md](harnesses/aider/CONVENTIONS.md) is
+the Aider entry point and points to `harnesses/AGENTS.md` for the loop and
+non-negotiables and to the skills list.
 
 ```bash
 aider --read harnesses/aider/CONVENTIONS.md
@@ -234,20 +204,13 @@ aider --read harnesses/aider/CONVENTIONS.md
 /read harnesses/aider/CONVENTIONS.md
 ```
 
-### Any other harness — manual copy
-
-Every harness that supports the Agent Skills format reads
-`<skills-dir>/<skill-name>/SKILL.md`. Copy each folder, keeping the skill name
-equal to the folder name.
-
-```bash
-mkdir -p <your-skills-dir>
-cp -R skills/* <your-skills-dir>/
-```
+`./scripts/install.sh aider` prints the same command.
 
 ### The install script
 
-`scripts/install.sh` writes the skills into one or more harness folders for you.
+`scripts/install.sh` writes the skills into one or more harness folders for
+you. `./scripts/install.sh --list` is the authoritative target list; the
+script's target map is the single source of truth.
 
 ```bash
 # one harness, project scope (default: current directory)
@@ -261,13 +224,18 @@ cp -R skills/* <your-skills-dir>/
 # personal scope (home directory)
 ./scripts/install.sh --global claude agents
 
-# discover the harnesses installed on this machine
+# copy harnesses/AGENTS.md into ./AGENTS.md if absent
+./scripts/install.sh agents-md
+
+# discover targets and destinations
 ./scripts/install.sh --list
 ```
 
-Targets: `claude`, `agents`, `cursor`, `codex`, `codex-home` (global only),
-`gemini`, `copilot`, `windsurf`, `cline`, `continue`, `opencode`, `aider`
-(prints the `--read` command).
+`--list` shows every target: `claude`, `agents`, `cursor`, `codex`, `gemini`,
+`copilot`, `windsurf`, `devin`, `cline`, `continue`, `opencode`, `aider` and
+`agents-md`. `aider` prints the `--read` command; `agents-md` copies
+`harnesses/AGENTS.md` only when `AGENTS.md` is absent; `--global` writes to
+personal folders.
 
 ## Use
 
@@ -296,13 +264,14 @@ Typical prompts:
 principal-software-engineer-plugin/
 ├── .claude-plugin/
 │   ├── plugin.json           ← plugin manifest (Claude Code)
-│   └── marketplace.json      ← self-hosted marketplace entry
+│   ├── marketplace.json      ← self-hosted marketplace entry
+│   └── icon.png              ← plugin listing icon
 ├── README.md                 ← this file
 ├── FINGERPRINT.md            ← what makes this principal engineer (the why)
 ├── PROVENANCE.md             ← where the patterns come from, and the limits
 ├── LICENSE                   ← MIT
 ├── harnesses/
-│   ├── AGENTS.md             ← pointer for harnesses without skills
+│   ├── AGENTS.md             ← compact entry point for harnesses without skills
 │   └── aider/CONVENTIONS.md  ← Aider conventions adaptation
 ├── scripts/
 │   └── install.sh            ← installs skills into harness folders
@@ -350,11 +319,9 @@ checklist.
 
 ## Provenance and limits
 
-See [PROVENANCE.md](PROVENANCE.md). The patterns were distilled from a full
-read of one engineer's commit history, merge requests and review comments; all
-company, product and personal names were removed and the examples generalised.
-The skills are opinionated — treat them as a starting position to argue with,
-not a compliance checklist.
+See [PROVENANCE.md](PROVENANCE.md) for the corpus, the limits and what was
+removed. The skills are opinionated — treat them as a starting position to
+argue with, not a compliance checklist.
 
 ## License
 

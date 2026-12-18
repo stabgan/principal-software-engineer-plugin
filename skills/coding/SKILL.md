@@ -1,6 +1,6 @@
 ---
 name: coding
-description: Use when writing or refactoring Python — Pydantic v2 models with camelCase aliases, typed `X | None` APIs, Google-style docstrings, chain-of-responsibility handlers that override `_execute()`, explicit null coercion, typed exceptions, env-var config constants, module-level Lambda caches and injectable clients. Load for any Python model, handler, extractor, builder, publisher, client or config edit.
+description: Use when writing or refactoring typed Python — Pydantic models, handler chains, null coercion and typed errors (Python/AWS examples).
 ---
 
 # Write Python the way a principal engineer writes it
@@ -9,7 +9,9 @@ description: Use when writing or refactoring Python — Pydantic v2 models with 
 
 **Why it matters.** Most Python incidents are shape errors at the boundary — a null, a renamed field, an unexpected type, a mutable payload shared between steps. A `dict` threaded through functions moves the failure to the call site; a bare `except` hides it until a retry is exhausted; a mutable default shares state between invocations. Explicit models, typed errors and coercion at extraction make the failure appear where the fix is cheap.
 
-## Stack defaults
+## One pinned toolchain per repository (example)
+
+The invariant: pin the tool versions in the repository, and run the same commands locally and in CI — one toolchain per repository turns style into a command the pipeline enforces. The tools below are an illustration:
 
 Use one toolchain per repository: Python 3.13/3.14 (`requires-python = ">=3.14"`), `uv` only (`uv sync --frozen`, `uv add`, `uv run pytest`), Pydantic v2, `from __future__ import annotations` in annotation-heavy modules, ruff (`line-length = 100`, `select = ["E", "F", "I", "W"]`), mypy `strict = true` with `warn_return_any` and `warn_unused_ignores`, pytest with pytest-mock, pytest-cov and pytest-asyncio, structlog, AWS Lambda Powertools, boto3 and `immutabledict`.
 
@@ -184,7 +186,7 @@ One `null` in the upstream JSON raises `AttributeError` in extraction, the messa
 
 ## Errors
 
-One exception class per component, exported from its module: `InputExtractionError`, `ResponseBuildError`, `KafkaPublishError`, `FirehosePublishError`. Messages name the failed operation. Wrap with cause, never bare: `raise ResponseBuildError(f"Failed to build response: {e}") from e`. Catch only what you can handle; let unexpected errors propagate. Classify before catching: fatal re-raises so Lambda fails and SQS retries to the DLQ (Kafka publish, extraction, response build); non-fatal calls `context.add_error(...)`, logs, emits a metric and continues (Firehose audit put, S3 delete via `try: delete_object except ClientError`). Accumulate error strings on the context for the audit record. Validation failures stop through `ValidationHandler`, never a silent continue.
+One exception class per component, exported from its module: `InputExtractionError`, `ResponseBuildError`, `KafkaPublishError`, `FirehosePublishError`. Messages name the failed operation. Wrap with cause, never bare: `raise ResponseBuildError(f"Failed to build response: {e}") from e`. Catch only what you can handle; let unexpected errors propagate. Classify each failure as fatal (re-raise so the queue retries to the DLQ) or non-fatal (`context.add_error(...)`, log, emit a metric and continue) — the failure taxonomy is owned by `principal-software-engineer:system-design` and the playbook's non-negotiables. Accumulate error strings on the context for the audit record. Validation failures stop through `ValidationHandler`, never a silent continue.
 
 **Why.** An unclassified failure either loses the message silently or fails a whole batch for a non-essential audit step; the classification is the contract, and it belongs in code, not in a runbook.
 
@@ -314,34 +316,9 @@ The service cannot be constructed without AWS credentials and every test hits th
 
 **Critical-thinking prompt:** Which module owns this interface — and who else has to change when a second implementation lands?
 
-## Logging (short form)
+## Logging
 
-Use structlog, a module logger `logger = structlog.get_logger(__name__)`, or a bound logger on the context: `context.log.info("event_name", key=value)`. Event names are `snake_case` describing the outcome: `handler_started`, `handler_enter`, `handler_exit`, `kafka_published`, `s3_delete_failed`, `s3_delete_skipped`, `guardrail_rejected_match`, `verifier_match_found`, `firehose_put_failed`. Success and failure each get their own record, with the ids that make them findable (`catalog_id`, `record_id`, `canonical_id`, `version=...`). `error=str(e)` and `reason="..."` are standard keys. Full rules live in `principal-software-engineer:observability`.
-
-**Why.** One structured event per outcome turns noisy logs into a queryable record; ids and reason strings let an investigation reconstruct which record took which path without reproducing it.
-
-**✅ Positive example**
-```python
-logger.info(
-    "verifier_match_found",
-    catalog_id=context.payload.catalog_id,
-    record_id=record.record_id,
-    canonical_id=record.canonical_id,
-    reason="episode_family_match",
-)
-logger.warning("s3_delete_failed", key=key, error=str(e))
-```
-Every event name states the outcome; the ids make the row findable in the shared log.
-
-**❌ Negative example**
-```python
-print("matching", record)
-except Exception:
-    print("failed")
-```
-No event name, no ids, no reason: the failure is an unstructured line lost among invocation output and cannot be filtered per record.
-
-**Critical-thinking prompt:** If this event fires 10,000 times a minute, which field lets you find the one record that failed — and is it a metric dimension or a log field?
+Emit one structlog event per outcome — a snake_case event name with the record id, reason and error string as keys — and let `principal-software-engineer:observability` own the event vocabulary, standard keys and examples.
 
 ## Comments and names
 
@@ -377,9 +354,11 @@ The comment narrates the obvious while the actual reason for the `if` and the de
 
 ## Value objects/helpers/reason strings
 
-Frozen dataclasses (`@dataclass(frozen=True)` `MatchApiResult`, `CreationParams`) hold internal value objects; Pydantic sits only at the input boundary. Rehydrate raw dicts with `Candidate.model_validate(c)`; change a Pydantic model with `model_copy(update=...)`. Give each handler one exit helper that carries a `reason` string — `self._continue(context, "create_decision_description_language_ambiguous", record_id=context.payload.record_id, catalog_id=catalog_id)` — and a `_log_outcome(outcome, reason, ...)` that emits one structlog event; route the handler's decision through `context.add_decision_step("handler:X")`. Default a dependency with `or`: `self._client = client or DefaultClient()`; tests inject `MagicMock(spec=Client)`. Keep the shared application function (`evaluate_decision_payload`) called by both the FastAPI route and the SQS Lambda consumer (`batchItemFailures`). Put command enums on both sides of the wire: `WorkflowCommand` (`TRANSLATE`, `PROOFREAD`, `TRANSLATE_COMPLETE`, `PROOFREAD_COMPLETE`) in Java and Python; dispatch through a dict and raise `ValueError(f"Invalid command: {command}. Valid commands are: ...")`; `to_completion()` maps a command to its completion command. Use the sentinel `-1` for a numeric field that is "not present" (`season_number != -1 and episode_number != -1`; episode duration `-1`, "Set to -1 to prevent the LLM from using it in reasoning"). Return `("", None)` or `None` when a fallback is wrong; no fallback to `parent_descriptions`. A default is never guessed: "The title language comes only from `titleLanguage`; it is never inferred from the description language." Bound every retry and every I/O: `max_attempts` default 3, retry only 503 with backoff 0.5s and 1.0s, injectable `sleep` for tests; chunk large calls (`rank_chunk_size = 1024`, `maxRecordsPerFile 50`, `range(0, n, chunk)`). Load a pattern matcher at cold start into a module-level cache (`_pattern_matcher`, `_load_attempted`); on failure return `None` plus `logger.exception` and `handle_next`, with the comment that requests fall through to the LLM with zero impact. Time each step in `_run_timed_step` with `step_result.duration_ms = round((perf_counter() - start) * 1000, 2)` and a structured log, not `print()`. Delete dead code in the same commit; label a workaround `# ponytail: <provider issue #> — replace when <condition>`. For DSPy programs use `module.save()` / `module.load()` (JSON state); `dspy.load()` expects the pickle directory.
+Frozen dataclasses (`@dataclass(frozen=True)` `MatchApiResult`, `CreationParams`) hold internal value objects; Pydantic sits only at the input boundary. Rehydrate raw dicts with `Candidate.model_validate(c)`; change a Pydantic model with `model_copy(update=...)`. Give each handler one exit helper that carries a `reason` string — `self._continue(context, "create_decision_description_language_ambiguous", record_id=context.payload.record_id, catalog_id=catalog_id)` — and a `_log_outcome(outcome, reason, ...)` that emits one structlog event; route the handler's decision through `context.add_decision_step("handler:X")`. A default is never guessed: "The title language comes only from the upstream title-language field; it is never inferred from the description language." Return `("", None)` or `None` when a fallback is wrong; no fallback to `parent_descriptions`. Default a dependency with `or`: `self._client = client or DefaultClient()`; tests inject `MagicMock(spec=Client)`.
 
-**Why.** Value objects make invariants local and immutable, one exit helper makes the reason string consistent, and explicit sentinels and bounds keep "absent" distinct from "zero" and keep one slow dependency from becoming an unbounded loop.
+The rest lives with its owner: bounded retry, chunking, the shared application call and command enums in `principal-software-engineer:system-design`; per-step timing in `principal-software-engineer:observability`; the pattern cache and DSPy save/load in `principal-software-engineer:llm-verification`; the `-1` "not present" sentinel in `principal-software-engineer:domain-glossary`.
+
+**Why.** Value objects make invariants local and immutable, one exit helper makes the reason string consistent, and an explicit fallback policy keeps "absent" distinct from a guessed value.
 
 **✅ Positive example**
 ```python

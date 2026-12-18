@@ -1,6 +1,6 @@
 ---
 name: observability
-description: Use when adding, reviewing or debugging metrics, structured logs, dashboards, alarms or audit records in a Python/AWS service — especially AWS Lambda Powertools EMF metrics through a central singleton, low-cardinality dimensions (catalog_id, Handler, model, status), trace_id as metadata rather than a dimension, handler metrics from a base class, structlog snake_case event names, no metrics in tight loops, CloudWatch dashboards and alarms, and Firehose audit records kept out of product events. Load for any logging, metrics, tracing or observability change.
+description: Use when adding, reviewing or debugging service metrics, structured logs, dashboards, alarms or audit records (Python/AWS examples).
 ---
 
 # Observability the way a principal engineer builds it
@@ -191,7 +191,7 @@ add_single_metric(name="field_len", unit=MetricUnit.Count,
 
 > **Ask yourself:** what would disprove the claim that the model upgrade is neutral — which `catalog_id` and which percentile?
 
-**Test metrics against the emitter.** An autouse fixture resets the singleton between tests with `metrics.clear_metrics()`, `cold_start.is_cold_start = True` and `metrics.clear_default_dimensions()`; use the `single_metric` patch and assert on `name`, `unit`, `value` and dimensions, or capture EMF lines and parse them. Without the reset, a test that passes alone fails in the suite because an earlier test emitted first. Why: shared metric state makes tests order-dependent.
+**Test metrics against the emitter.** Use the autouse metrics-reset fixture in `principal-software-engineer:testing` so the singleton is reset between tests; then use the `single_metric` patch and assert on `name`, `unit`, `value` and dimensions, or capture EMF lines and parse them. Without the reset, a test that passes alone fails in the suite because an earlier test emitted first. Why: shared metric state makes tests order-dependent.
 
 > **Ask yourself:** if I run this test twice in one process, does it still pass? If not, what state is leaking?
 
@@ -260,35 +260,13 @@ publish(...)  # no close: the next invocation inherits a connection the runtime 
 
 ## Structured logs (structlog)
 
-A log record is an event, not a sentence: one record per event, snake_case event name, stable identifier keys. `configure_logging()` runs in `logging_config.py` at module import; the request logger is `ctx.log = logger.bind(trace_id=ctx.trace_id)`, set at the entry. Why: free-text logs cannot be reliably searched, counted or linked to a trace; at 3am the reader has the message and nothing else.
+A log record is an event, not a sentence: one record per event, snake_case event name, stable identifier keys. `configure_logging()` runs in `logging_config.py` at module import; the request logger is `ctx.log = logger.bind(trace_id=ctx.trace_id)`, set at the entry. Log identifiers at start and result at exit: never log arrived payloads (PII), failures carry a `reason` and `error`, and `str(e)` is logged only with a typed error or reason. Why: free-text logs cannot be reliably searched, counted or linked to a trace; a bound logger carries the trace and identifiers, while a payload or untyped exception string can leak user data and still leave no category to search.
 
 **✅ Positive example**
 
 ```python
 ctx.log = logger.bind(trace_id=ctx.trace_id, catalog_id=catalog_id)
 ctx.log.info("handler_started", record_id=record_id)
-...
-ctx.log.info("pipeline_completed", catalog_id=catalog_id, result="ok",
-             duration_ms=duration_ms, handler_name=self.name)
-```
-
-**❌ Negative example**
-
-```python
-logger.info("Handler started for " + str(catalog_id))  # prose, mixed case, no event name
-logger.error("failed", error=str(exc))  # no reason, no request identifier, no trace
-```
-
-**Event name in `snake_case`, identifiers in keys.** Use names such as `handler_started`, `handler_enter`, `handler_exit`, `pipeline_completed`, `handler_name`, `verifier_prediction_complete`, `verifier_prediction_failed`, `verifier_match_found`, `verifier_no_match`, `verifier_missing_top_candidate`, `kafka_published`, `firehose_put_failed`, `firehose_put_succeeded`, `firehose_put_skipped`, `s3_delete_succeeded`, `s3_delete_failed`, `s3_delete_skipped`, `guardrail_rejected_match`, `guardrail_unsupported_language`, `skip_verifier_stop`, `secrets_loaded`, `lm_initialized`, `dspy_program_loaded`. Keys are sortable identifiers: `catalog_id`, `record_id`, `canonical_id`, `candidate_idx`, `candidate_type`, `match_type`, `handler`, `result`, `duration_ms` (ms), `error` (str(e)), `reason`, `error_code`. Why: one event name per event makes counting possible, and stable keys link the record to a metric dimension and a trace.
-
-> **Ask yourself:** which alarm or query depends on this event name, and who updates both when it changes?
-
-**Log identifiers at start, result at exit.** It must let someone tell what occurred at 3am without SSH, paired with metrics and audit records. Use the bound logger; do not log arrived payloads (PII); do not log `str(e)` without a typed error or `reason`. Why: a bound logger carries the trace and identifiers; a payload or untyped exception string can leak user data and still leave no category to search.
-
-**✅ Positive example**
-
-```python
-ctx.log = logger.bind(trace_id=ctx.trace_id)
 try:
     result = self._execute(event, context)
 except Exception as exc:
@@ -302,9 +280,13 @@ ctx.log.info("verifier_match_found", catalog_id=catalog_id,
 **❌ Negative example**
 
 ```python
-logger.info("verifier_match_found", record_id=record_id)
-# Shared logger without the bound trace_id: the record cannot be linked to the request.
+logger.info("Handler started for " + str(catalog_id))  # prose, mixed case, no event name
+logger.error("failed", error=str(exc))  # no reason, no identifier, no bound trace_id
 ```
+
+**Event name in `snake_case`, identifiers in keys.** Use names such as `handler_started`, `handler_enter`, `handler_exit`, `pipeline_completed`, `handler_name`, `verifier_prediction_complete`, `verifier_prediction_failed`, `verifier_match_found`, `verifier_no_match`, `verifier_missing_top_candidate`, `kafka_published`, `firehose_put_failed`, `firehose_put_succeeded`, `firehose_put_skipped`, `s3_delete_succeeded`, `s3_delete_failed`, `s3_delete_skipped`, `guardrail_rejected_match`, `guardrail_unsupported_language`, `skip_verifier_stop`, `secrets_loaded`, `lm_initialized`, `dspy_program_loaded`. Keys are sortable identifiers: `catalog_id`, `record_id`, `canonical_id`, `candidate_idx`, `candidate_type`, `match_type`, `handler`, `result`, `duration_ms` (ms), `error` (str(e)), `reason`, `error_code`. Why: one event name per event makes counting possible, and stable keys link the record to a metric dimension and a trace.
+
+> **Ask yourself:** which alarm or query depends on this event name, and who updates both when it changes? If this log line were deleted, what investigation would break — and does its error case carry a typed `reason`?
 
 **Never assert on log output in tests.**
 
@@ -354,7 +336,7 @@ add_single_metric(name="GuardrailRejection", unit=MetricUnit.Count, value=1,
 # No dashboard panel and no README row: nobody notices until a user does.
 ```
 
-**Alarms have an owner and a curated metric set.** Alarm on workload failures and latency, not every metric. Curate the dashboard so cost and the CloudWatch metric limit stay under control: “I tend to write CloudWatch alarms once the app is more fleshed out — can we defer that to a separate MR?” Example: a `HandlerErrors` alarm with `threshold = 5`, `period = 300`, `evaluation_periods = 2` and `treat_missing_data = "notBreaching"`; a generator that adds a panel for every metric from `list_all_metrics()` hits “Fix Maximum number of allowed metrics exceeded” and stops syncing. Why: an alarm nobody owns and no one can act on gets muted; an uncurated dashboard takes the useful panels down with it.
+**Alarms have an owner and a curated metric set.** Alarm on workload failures and latency, not every metric. Curate the dashboard so cost and the CloudWatch metric limit stay under control; adding alarms can wait until the app is more fleshed out, in a separate MR. Example: a `HandlerErrors` alarm with `threshold = 5`, `period = 300`, `evaluation_periods = 2` and `treat_missing_data = "notBreaching"`; a generator that adds a panel for every metric from `list_all_metrics()` hits “Fix Maximum number of allowed metrics exceeded” and stops syncing. Why: an alarm nobody owns and no one can act on gets muted; an uncurated dashboard takes the useful panels down with it.
 
 **Audit records are separate from product events.** The audit sink receives the full decision context: input, candidate decisions, `decision_path`, errors and `guardrail_rejection`, plus `raw_record`, `candidates[:2]`, `program_metadata`, `match_score`, `version` and `cross_encoder_candidates[:2]`. It is included in the audit only; it is never sent to Kafka. Verification results are written to the audit sink before the product event is published; when README and code disagree on whether an audit failure is fatal, follow the code — Firehose failures are non-fatal (log + metric + continue), with a dedupe/ordering path for audit records. Why: product events have consumers and retention rules; audit records carry raw inputs and reasons. Mixing them leaks data or starves an audit investigation of context.
 

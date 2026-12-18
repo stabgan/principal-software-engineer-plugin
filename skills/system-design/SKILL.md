@@ -1,11 +1,9 @@
 ---
 name: system-design
-description: Use when designing, reviewing or reshaping a service, pipeline, API, event flow, LLM/verification system or AWS architecture in the principal-engineer style. Covers strict request boundaries, inward dependency layers, ports and adapters, chain-of-responsibility pipelines with STOP semantics, finalization chains and guardrails, fatal vs non-fatal failure taxonomy, idempotency and ordering, cost and latency budgets, ownership and single-source-of-truth rules. Load before the first class or the first migration.
+description: Use when designing, reviewing or reshaping a service, pipeline or API in the principal-engineer style.
 ---
 
 # Design systems the way a principal engineer designs them
-
-Distilled from `ARCHITECTURE.md` files, pipeline READMEs, editor rules and the commits that built the create-decision API, the verifier service and contextual matching.
 
 ## The principle
 
@@ -115,7 +113,7 @@ Rules this encodes:
 
 - **Guardrails run last** — after every mutating handler — so "nothing will set it to `UPSTREAM_VERIFIED` later."
 - A guardrail can undo a match: it restores the original candidates from `original_payload` and demotes the candidate type. Keep the original payload immutable for exactly this.
-- Fast paths are cheap checks before expensive work, ordered cheapest-first: pre-verified candidate → synonym match → rule-based match → simple pattern → LLM → cross-map.
+- Fast paths are cheap checks before expensive work; the canonical layer order is the decision chain below.
 - Handler order is declared in one place so the flow reads top to bottom. A registry (`@register_guardrail`, `GUARDRAIL_REGISTRY`) lets new handlers register without touching the chain.
 - A skipped flow still runs the finalization chain: "When the flag is set, stopping here leaves candidates exactly as the upstream matching service produced them … The finalization chain still runs."
 
@@ -153,7 +151,7 @@ Write the table of failure → class → where caught → what the caller sees, 
 
 1. **Fatal** → re-raise → Lambda fails → SQS retries → DLQ: Kafka publish, input extraction, response build. "Every message must reach Kafka output, unless fatal error."
 2. **Non-fatal** → log, emit a metric, continue: Firehose audit put, S3 delete (the 7-day lifecycle policy is the backup), telemetry.
-3. **Optional dependency missing** → skip that step and continue (e.g. `CREATE_DECISION_BASE_URL` unset). `strict_dependency_mode` turns enabled-but-unconfigured into a typed `HTTP 503`.
+3. **Optional dependency missing** → skip that step and continue (e.g. `DECISION_API_BASE_URL` unset). `strict_dependency_mode` turns enabled-but-unconfigured into a typed `HTTP 503`.
 4. **Bad input** → reject at the boundary with 400 (API) or retry/DLQ (SQS); explicit JSON `null` is coerced and accepted, not an error.
 5. **Decision vocabularies are closed**: `CREATE` / `NO_CREATE`; operational failures are HTTP errors, never a third business state.
 
@@ -179,12 +177,12 @@ except Exception:
 ```
 The audit outage now declines valid records, and the DLQ tells nobody.
 
-**Ask yourself:** what does the caller see when this fails — a 500, a 400, a metric, or a silent 200? Which failure class does that match?
+**Ask yourself:** what does the caller see when this fails — a 500, a 400, a metric, or a silent 200? Which failure class does that match — and can we tell it occurred at 3am without SSH?
 
 ## Events, queues and payloads
 
 - **Message-passing topology**: a fanout Lambda reads JSONL.gz batch files → writes one JSON file per line to S3 → S3 event notification → SQS → verifier Lambda fetches from S3. Large payloads go to S3 because SQS messages are small; the queue carries a pointer, not the payload.
-- **Fanout** respects SQS limits and the allowlist (`ALLOWED_CLIENTS`); fanout logic is adjusted "due to sqs msg size limit".
+- **Fanout** respects the queue's message-size limit and an explicit allowlist of permitted senders; the fanout logic is sized to stay under the limit.
 - **Ordering and retries**: at-least-once is the default; SQS retry only helps if the operation is idempotent. When changing commit/ack semantics, review the retry and duplicate paths. Batch size = 1 for the Lambda (`next(event.records)`).
 - **DLQ** with a retention/lifecycle backup for every queue.
 - **Audit before output**: the Firehose record includes the decision path, errors and `guardrail_rejection`; Kafka output is the product. Fields for audit stay out of Kafka (`decision_path`: "Included in the Firehose audit record only; never sent to Kafka").
@@ -217,35 +215,31 @@ Large batches drop; consumers reject every message from the previous release.
 
 ## Cost and latency budgets
 
-- **Two-stage LLM with self-consistency**: a cheap/fast model first; the slower, more expensive model only confirms predicted matches ("a fast/cheap LLM runs first, and a slower/more expensive LLM runs only on predicted matches to confirm").
-- **Cascades and thresholds** over always calling the LLM: synonym match ≥90%, deterministic rules, simple-pattern handler, then the full verifier.
-- **Bounded fan-out**: verify at most `MAX_VERIFIER_CANDIDATES = 2`, output at most `MAX_RESPONSE_CANDIDATES = 10`; "Send max ten candidates to the kafka results topic."
-- **Batch remote inference**: a SageMaker >4MB response error meant many calls; the fix was one call that does the heavy work and returns only what is needed (94% of errors; 90–100s → ~10s). "Chunk PID ranking requests."
-- **GPU instead of serverless CPU**: the serverless endpoint only supported CPU with a long cold start; reach for GPU after measuring.
-- **Thread the loading** of shared data for faster auto-scaling; drop work on the critical path at startup.
-- **Autoscaling**: target tracking only after a load test, with a sensible healthy threshold ("Need at least 2 healthy threshold"; "Fix auto-scaling thrashing/oscillation").
-- **N+1 over HTTP**: sort and slice *before* per-ref calls. "Original code fetched detail for ALL refs then sliced — O(N) HTTP calls where N can be 500+, causing Lambda timeouts on large shows."
-- **Caching** at module level, memory-only in Lambda; secrets fetched at cold start, cached.
-- **Time budget** vs Lambda timeout: inspect where the time went ("spent a majority of its time on the pid model inference"), then fix the cause.
-- **Model upgrades**: version path evaluated on the golden set before rollout.
+Write the budget down before choosing components: the target latency and cost per unit of work, the load it was measured at, and the first thing that breaks at 10x. The design questions:
 
-**Why.** Every one of these starts with a measurement. Without the budget, the first request that exceeds the Lambda timeout becomes a retry storm, and the cost shows up on the bill after the outage.
+- **At what load did you measure?** A number with no load behind it is a guess; name the load test and its result.
+- **Where does the time go?** Profile the step that dominates the budget before optimizing anything else.
+- **What breaks first at 10x?** Name the bottleneck axis and what it does to the caller: timeout, retry storm, queue backlog, bill.
+- **Is the expensive path bounded and staged?** Cheap deterministic checks first; the expensive model, remote call or batch fan-out only on what survives them, and every fan-out, batch and retry capped by a named constant.
+- **What runs on the critical path, and what is cached or threaded offline?** Shared data loads off the request path; secrets and caches warm at startup.
+
+The concrete rules and numbers live in the owning skills: `principal-software-engineer:llm-verification` for model staging, thresholds, bounded fan-out and golden-set evaluation; `principal-software-engineer:infrastructure` for GPU over serverless CPU, autoscaling after a load test and startup loading; `principal-software-engineer:coding` for sort-and-slice before per-item calls (N+1 over HTTP).
+
+**Why.** A budget without a measurement is a guess, and an unbounded expensive path turns the first traffic spike into a retry storm and a bill nobody planned for.
 
 ✅ Positive example:
 ```python
-# sort + slice first, then call the slow dependency for at most N items
-refs = sorted(refs, key=lambda r: r.score, reverse=True)[:MAX_RESPONSE_CANDIDATES]
-for ref in refs:
-    detail = client.get(ref.id)   # O(10), not O(500)
+# measured at 50 rps: 10x load breaks the remote call first
+candidates = rank_candidates(refs)[:MAX_CANDIDATES]   # bounded before any remote call
 ```
-The request returns in ~1–2s; the timeout is no longer the design constraint.
+The budget, the load and the first bottleneck are written down before code; a review can check them.
 
 ❌ Negative example:
 ```python
-details = [client.get(ref.id) for ref in all_refs]   # N can be 500+
-top = sorted(details, key=lambda d: d.score)[-10:]
+for ref in all_refs:                  # N can be 500+; no cap, no measurement
+    client.get(ref.id)
 ```
-The Lambda times out on large shows; the retry multiplies the HTTP calls.
+The first spike times out the request, the retry multiplies the calls, and the bill arrives before the fix.
 
 **Ask yourself:** at what load did you measure? Where does the time go, and what breaks first at 10x?
 
@@ -305,62 +299,54 @@ Two copies disagree after the next rule change, and the review asks "which one i
 
 ## Batch pipelines and state machines
 
-When the work is a long, multi-step batch job (training, ETL, enrichment), build it as a **Step Functions state machine** wired with Terraform and documented in `docs/design/training/README.md`.
+For a long, multi-step batch job (training, ETL, enrichment), put the steps in one state machine and document the contract in `docs/design/<job>/README.md`. Stack details (Step Functions, Spark, Terraform, partitioning and table maintenance) live in `principal-software-engineer:infrastructure`.
 
-- One state machine per step (`execute-create-index`, `execute-ingest-refdata`, `execute-setup-records`, `execute-gen-pair-features`, `execute-train-pair`, `execute-train-record`), orchestrated by `execute-pipeline` with parallel branches and a join before the final step.
-- The README is the contract: a mermaid graph, per-step inputs, **estimated time** ("Estimated Time ~ 23 hours"), what is *not configurable*, and a `TODO` list of what is deliberately deferred ("# TODO: Pass arguments from one state machine to another", "# TODO: cleanup resources after complete", "# TODO: snapshots").
-- **Batch ids flow through everything**: `batch_id` is generated once, carried in every table and every job, keyed on `batch_id`, and used to skip work that already completed (`if recordMaxBatchId != completedMaxBatchId { remove the job }`). "Use batchid of the pipeline, not the latest from the records."
-- **Partition writes by date and host** for parallel workers: `output/Request/{system}/processedYear=…/processedMonth=…/processedDay=…/processedDt=…/`, `{hostname}_pair-trn-scored-feats_part{nnn}.parquet`, `option("maxRecordsPerFile", 50)` on JSON writes, `split -d -n l/$N` for fan-out.
-- **Table maintenance only on change**: `vacuum()` + `optimize().executeCompaction()` inside the `if newPartitions.nonEmpty` / `if newSchemes.nonEmpty` branch ("so we don't send unnecessary requests to the training service").
-- **Detect new things by set difference** against what the table already has (`newSchemes = newCatalogSchemeIds -- existingCatalogSchemeIds`), and left-anti joins for new rows (`simpleMatchRequestDF.join(existing, Seq("record_id"), "left_anti")`); send to the fast path only new/updated rows (`has_update === true`).
-- **Size the compute from the step**: `max_ingest_lambdas` should match vCPUs ("Should equal the number of vCPU"); thread pool `int((#available_processors * 3) / 2) + 1`; `BATCH_SIZE = 15 // 7 for num_beams=2`.
+The invariants:
 
-**Why.** A batch that restarts from scratch costs hours and money; a batch id that leaks between runs corrupts the join; maintenance on every run sends needless requests to the training service.
+- **One batch id per run flows through everything** — generated once, carried in every table and job, keyed on, and used to skip work that already completed.
+- **New work is a set difference** against what the store already has; only new or updated rows reach the fast path.
+- **Maintenance only on change**, inside the new-partitions branch — never on every run.
+- **A run is safe to restart**: writes are partitioned so a retry touches only new rows.
+- **Size compute from the step**, and cap file counts and fan-out so a small step never runs oversized.
+- **The README is the contract**: a diagram, per-step inputs, estimated time, what is not configurable, and deferred `TODO`s.
+
+**Why.** A batch that restarts from scratch costs hours and money; an id that leaks between runs corrupts the join; maintenance on every run sends needless requests to the training service.
 
 ✅ Positive example:
 ```python
-newSchemes = newCatalogSchemeIds - existingCatalogSchemeIds
-if newSchemes:
-    delta.write.option("maxRecordsPerFile", 50).mode("append").save(path)
-    table.optimize().executeCompaction()
+new_rows = incoming_ids - existing_ids
+if new_rows:
+    delta.write.mode("append").save(path)
+    table.optimize().executeCompaction()   # maintenance only on change
 ```
 The job re-runs safely and touches only new rows.
 
 ❌ Negative example:
 ```python
 all_rows.write.mode("overwrite").save(path)   # rewrites everything, every run
-for scheme in existing_schemes:                # maintenance on every run
-    table.vacuum()
+table.vacuum()                                  # maintenance on every run
 ```
-A retry after a partial run rewrites the table and sends unnecessary requests to the training service.
+A retry after a partial run rewrites the whole table and repeats the maintenance.
 
 **Ask yourself:** the job is restarted halfway — what happens to rows already written, and how does it know which ones completed?
 
-## Identity, credentials and k8s access
+## Identity, credentials and runtime access
 
-- **Snowflake ids** for request ids created by the API (`SnowflakeIDGenerator`: 41-bit ms timestamp from a custom epoch, 10-bit machine id from `MACHINE_NAME`'s trailing digits, 12-bit sequence; throw on clock backwards; validate range 0–1023). The container gets `MACHINE_NAME` from `metadata.name` in the Deployment.
-- **K8s deploys via Helmfile + Helm** with `environments.yaml`, `releases/*.yaml` and `common/values.yaml.gotmpl`; CI runs `helm lint`, `helm diff` (dev/prod), unit tests, then Kaniko build and **manual** apply per cluster.
-- **Credentials**: Vault session-manager sidecar + `initialize_application.sh` in the container (wait for Vault, configure k8s auth with role/groupspace, fetch AWS creds and the S3 bucket name, then `exec java`); on EKS use **IRSA** (`aws-irsa` terraform module, service account annotation `eks.amazonaws.com/role-arn`, IAM permissions for the bucket only). Never values in the image.
-- **StatefulSet vs Deployment**: use a StatefulSet with a stable `MACHINE_NAME` per pod (needed for Snowflake ids); `updateStrategy` (not `deploymentStrategy`) there.
-- **Service discovery / health**: liveness `/actuator/health`, readiness `/actuator/info`, Prometheus scrape via annotations, nginx ingress with ewma load-balancing and skipping access logs on health paths.
+- **Identity is stable across restarts.** A generated id (e.g. a time-ordered Snowflake-style id) needs a stable machine id, read from a workload name that does not change on restart — a stateful workload, not a rolling replacement; a name that changes on rollout collides ids across pods. The deployment shape and update strategy belong to `principal-software-engineer:infrastructure`.
+- **Credentials are short-lived and come from the workload identity or secret store, never the image.** Scope them to what the workload needs; a credential in the image or config leaks on every mirror and survives rotation.
+- **The id generator validates its inputs**: fail on a clock that moves backwards and validate the machine-id range.
+- **Health is two questions**: is this process alive, and is it ready for traffic? Scrape and load-balancer health paths skip access logs.
 
-**Why.** A machine id from a pod name that changes on restart collides ids across pods; a credential put into the image leaks on every mirror; a Deployment replacement drops the stable name the id generator assumes.
+**Why.** A machine id from a name that changes on restart collides ids across pods; a credential in the image leaks on every mirror; a rolling replacement drops the stable name the id generator assumes.
 
 ✅ Positive example:
 ```yaml
-kind: StatefulSet
+kind: StatefulSet                  # the workload name survives a restart
 spec:
-  updateStrategy: {type: RollingUpdate}
   template:
-    spec:
-      serviceAccountName: api
-      containers:
-        - name: api
-          env:
-            - name: MACHINE_NAME
-              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+    spec: {serviceAccountName: api} # workload identity: short-lived credentials
 ```
-Each pod keeps a stable machine id, and IRSA supplies the bucket permission.
+Each pod keeps a stable machine id, and the workload identity supplies the permission.
 
 ❌ Negative example:
 ```yaml
@@ -379,10 +365,10 @@ Order the matching layers cheapest-and-most-certain first, with the LLM as the l
 
 1. `MustMatch` (catalog must-match) → `SynonymMatch` (≥90%) → `EpFamilyMatch` (LLM gate) → `UpstreamVerified` → `RuleBasedMatcher` (two passes: strict rules, then normalized fallback; "never interleaved — losing a match beats a wrong match") → `SimplePatternMatching` (show-number + DSPy) → `Verifier` (LLM) → `CrossMap` (last resort) → finalization.
 2. Each layer can only **promote and STOP**, or **pass through**; it must not error the pipeline. Auxiliary data (pattern rules from S3, LanguageTool, the external API) that is unavailable → log, metric, continue.
-3. **A non-authoritative component never changes user-visible state on failure.** The create-decision API is the source of truth for a `create`; if the API responds non-200 or the verifier cannot run: "Stop without changing candidates." An API 503 is retried with bounded backoff (0.5s, 1.0s, 3 attempts); 422/500 are not retried.
+3. **A non-authoritative component never changes user-visible state on failure.** The owning service is the source of truth for a `create`; if the API responds non-200 or the verifier cannot run: "Stop without changing candidates." An API 503 is retried with bounded backoff (0.5s, 1.0s, 3 attempts); 422/500 are not retried.
 4. **The source of truth decides, then stops the chain.** A match decision from the API overrides the matchers; create decisions become pipeline handlers that build the `CreateDecisionContext` from `creation_params` (`pid` null → new program under `ppid`; `pid` set → new canonical id under that program).
 5. **Ambiguity fails safe.** No preferred language majority (≥90%, total ≥10) and >1 preferred language → do not create a decision; a single preferred language → fallback. Create a decision only when `rootPrefix == "EP"` and never when the title contains "/" (multi-episode).
-6. **Identity comes from the stable id, not the label.** The cross-map match is on the canonical root number (strip 2-char prefix, 4-char suffix, leading zeros) plus an episode title, not the localized title ("Die Schatzinsel - Die Serie" vs "Treasure Island - The Series"). `titleLanguage` comes only from `titleLanguage`, never inferred from `dlang`.
+6. **Identity comes from the stable id, not the label.** The cross-map match is on the canonical root number (strip 2-char prefix, 4-char suffix, leading zeros) plus an episode title, not the localized title ("Die Schatzinsel - Die Serie" vs "Treasure Island - The Series"). The title language is read from the title-language field, never inferred from the description-language field.
 7. **Catalog-scoped stop lists limit blast radius**: `CREATE_STOP_CATALOGS = frozenset({"cat-a", "cat-b"})` — abstain / match null only for those catalogs, so one catalog fix cannot affect the others.
 
 **Why.** An LLM placed before the deterministic rules contradicts a certain match and costs more per record; a non-authoritative component that decides on failure overwrites a good candidate; an unbounded stop list makes one catalog's fix a platform-wide behavior change.
@@ -406,21 +392,6 @@ if state.catalog_id == "cat-a":
 A guess overrides the owning service, and the next catalog gets another inline branch the registry never sees.
 
 **Ask yourself:** what runs after the guardrail could change the answer? Which layer may say no, and which one only passes the record through?
-
-## Design prompts to run
-
-- What problem do we have that the current stack cannot solve? What is the cheapest extension that solves it? Who runs it at 3am? (See `/backend-design:boring-by-default` — pick the boring option and prove it.)
-- Where does this logic live? Is it the owner's file? Who else has to change when a new scheme is added?
-- What happens after the Kafka publish fails? After Firehose fails? After S3 delete fails? After a null field arrives? After a field is added?
-- Does anything run after the guardrail could change the answer?
-- What breaks when the message is retried or delivered twice?
-- At what load? What did the load test show? Where does the time go?
-- What does the caller see (status, envelope, field names) when this fails?
-- Is it observable — can we tell it occurred at 3am without SSH?
-
-✅ Positive example: a review comment on a new handler: "Where does this rule live — is it the owner's file, and what happens when the API is down?" The author moves the rule behind a port and adds the 503 row to the failure table.
-❌ Negative example: a review comment "looks good, tests pass." The failure table is empty and the handler imports the adapter directly.
-**Ask yourself:** which of these questions would you have to answer in the incident review, and can you answer it now?
 
 ## How to adapt this to another stack
 
@@ -461,7 +432,7 @@ A guess overrides the owning service, and the next catalog gets another inline b
 
 ✅ Positive example: a PR whose description links `ARCHITECTURE.md`, the failure table and the new metric name; the review checks boxes, not guesses.
 ❌ Negative example: "I'll add the dashboard later." The failure path ships with no metric and the first alert comes from a customer report.
-**Ask yourself:** which box would fail if the reviewer asked you to show it?
+**Ask yourself:** which box would fail if the reviewer asked you to show it — and what problem would the current stack not solve, with the cheapest extension that does, and who runs it at 3am?
 
 ## Related skills
 

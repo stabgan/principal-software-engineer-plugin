@@ -2,39 +2,36 @@
 
 ## The corpus
 
-The patterns in this plugin were distilled on 2026-12-18 from one principal
-engineer's complete code-host history:
+The patterns in this plugin were distilled from a principal engineer's working
+history on a code host, then generalised. The corpus was read qualitatively:
 
-- **296 non-merge commits** over about 18 months (2024-05 → 2026-12) across
-  **9 repositories** — every diff read, oldest-first.
-- **115 merge requests**, their titles and descriptions, and the review
-  request / auto-merge / duplicate-close actions around them.
-- **42 review comments** (25 substantive) from the engineer's own reviews.
-- The repository rulebooks and agent instructions they wrote
-  (`.cursor/rules/*.mdc`, `docs/agents/*-standards.md`, `ARCHITECTURE.md`,
-  design READMEs).
-- **40 code chunks**, read in sequence over April → December 2026, recorded as
-  per-range notes.
+- Commit history, read oldest-first so early thinking is visible before the
+  finished pattern.
+- Merge requests, their titles and descriptions, and the review, auto-merge and
+  duplicate-close actions around them.
+- The engineer's own review comments.
+- Repository rulebooks and agent instructions, architecture notes and design
+  READMEs.
+- Selected code ranges, recorded as per-range notes in sequence.
 
-The reading order matters: the early commits show the thinking before the
+Reading oldest-first matters: the early commits show the thinking before the
 finished patterns, so the "why" in [FINGERPRINT.md](FINGERPRINT.md) comes from
-the changes that later reversed themselves (for example, the LLM-first
-verifier that became deterministic-first).
+changes that later reversed themselves (for example, an LLM-first verifier
+that became deterministic-first).
 
 ## What was removed
 
 Every personal name, company name, product name, repository name, ticket
-prefix, account name, catalog id and internal URL was removed. The examples
-were generalised:
+placeholder, account name, catalog id and internal URL was removed. The
+examples were generalised:
 
 - the employer and the product are gone;
-- repositories became "the verifier service", "the create-decision API", "the
-  upstream matching service", "the contextual matcher", "the model gateway",
-  "the evidence store";
+- repositories became generic roles: matching service, decision API, verifier,
+  contextual matcher, model gateway and evidence store;
 - the domain vocabulary became a generic record-matching and verification
   vocabulary (record, source id, canonical id, candidate, guardrail, create
   decision) — see `domain-glossary`;
-- ticket ids became `TICKET-1234`; catalog ids became `cat-a` / `cat-b`;
+- ticket ids became neutral placeholders; catalog ids became `cat-a` / `cat-b`;
   fixtures became generic record fixtures.
 
 The rules and the voice are the same; the nouns changed.
@@ -47,7 +44,7 @@ The rules and the voice are the same; the nouns changed.
   change and the tells that recognise the work.
 - **The examples are illustrative, not exhaustive.** Every rule has at least
   one ✅ positive and one ❌ negative example, chosen to show the same failure
-  the engineer hit in the corpus.
+  the work hit.
 - **The corpus is a sample, not the whole person.** Commits show what was
   written, not the meetings, the design debates, or the work that was
   reverted before it landed.
@@ -56,11 +53,11 @@ The rules and the voice are the same; the nouns changed.
 
 - **No prose outside the code host** (documents, chat, wikis, email) was
   mined.
-- **Two repositories** returned restricted access; only their "pushed new"
-  events were visible.
-- **A handful of files** (large fixtures and generated lock files) were
-  summarised rather than read line-by-line.
-- **The corpus ends at 2026-12-18.** Later work is not represented.
+- **Some repositories were not fully readable**; their events were only
+  partially visible.
+- **Some large fixtures and generated lock files** were summarised rather
+  than read line-by-line.
+- **The corpus is a snapshot.** Later work is not represented.
 - **The rules are opinionated and occasionally contradictory across time** —
   where an early commit and a later one disagree, the later pattern wins and
   the reversal is noted in FINGERPRINT.md.
@@ -70,9 +67,9 @@ The rules and the voice are the same; the nouns changed.
 
 ## How to extend it
 
-1. Read the owning repository for the concept (the verifier service for
-   verification, the create-decision API for create rules, the upstream
-   matching service for the candidate contract).
+1. Read the owning repository for the concept (the matching service for the
+   candidate contract, the decision API for create rules, the verifier service
+   for verification).
 2. Add the new pattern to the right skill with a ✅ and a ❌ example and a
    critical-thinking prompt.
 3. If the pattern is a new habit, add it to FINGERPRINT.md's "habits that

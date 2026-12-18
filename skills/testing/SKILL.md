@@ -1,14 +1,13 @@
 ---
 name: testing
-description: Use when writing, fixing or reviewing pytest tests — Gherkin-style Scenario docstrings with # Given / # When / # Then blocks, class-grouped tests, conftest fixture factories and shared builders, autouse metrics reset, pytest-mock patching at the seam, parametrized cases and property tests, regression sets and golden data, recorded fixture JSON, production-shaped tests named for the record or incident, exact assertions, forward-compat payloads, and CI coverage and regression gates. Load whenever a change adds behaviour and needs its tests.
+description: Use when writing, fixing or reviewing tests — covering behaviour, edge cases and failure paths in any stack (pytest examples).
 ---
 
 # Write tests the way a principal engineer writes them
 
 A principal engineer treats tests as the executable spec of the service's contract: they name
 the behaviour, pin the failure path, and use real production payloads where a real case exists.
-The habits below come from running a decision pipeline and a decision API in production, where
-most of the test volume is recorded fixtures and the assertions are exact.
+Most test volume on a mature service is recorded fixtures, and the assertions are exact.
 
 ## The principle
 
@@ -288,9 +287,8 @@ change what reaches the downstream system.
 - **LLM metric tests**: assert the metric value directly (e.g. an FN scores 0.3 "we prefer FN over FP"), plus `bootstrap_precision_ci` (1000 resamples, seed 42) and per-entity breakdowns.
 - **Forward-compat tests**: feed a payload with unknown extra fields; assert the model accepts it and ignores them.
 - **Tests move with the code in the same commit**, even if that means `@pytest.mark.skip` on 15 tests + a follow-up commit, or stripping `api_token` from 30 fixtures. Never leave a test broken in a commit.
-- **Metrics in tests**: reset the metric singleton (autouse), patch at source
-  `aws_lambda_powertools.metrics.single_metric`, set `POWERTOOLS_METRICS_NAMESPACE` before
-  imports; for an EMF path capture stdout and parse the JSON (`capsys`).
+- **Metrics in tests**: use the autouse reset fixture above; patch `single_metric` at its source
+  (see Mocking); for an EMF path capture stdout and parse the JSON (`capsys`).
 - **Ordering/route tests**: `monkeypatch.setenv` for config, assert exact `reason` / `decision_path` values, test the promote-then-STOP branch and the pass-through branch separately.
 
 **✅ Positive — exact contract on a real payload.**
@@ -381,12 +379,15 @@ regression gate measure precision or just row count?
 ## Red flags
 
 - A test written after the fix that never failed first.
+- Tests only around the happy path; a feature with no test around the change.
 - `assert_called` / `assert_called_once` where the exact contract belongs.
 - Patching at the definition site.
 - `time.sleep` or retry loops in a test.
 - Adding a failing golden sample (or a lookalike) to training.
+- A golden tolerance lowered to make a failure pass.
 - Asserting on log text or private helpers.
 - A stale fixture left beside a schema change.
+- Test data invented inline in a hundred places instead of a fixture.
 - Coverage raised with no new assertion.
 - A skipped test with no ticket and no follow-up commit.
 
@@ -408,16 +409,6 @@ on the parent commit and green on the change.
 added and the fix is verified only by reading the diff.
 
 **Ask yourself:** which box would I struggle to show evidence for, and why?
-
-## Anti-patterns
-
-- Tests only around the happy path; a feature with no test around the change.
-- `mocker.patch("module.ClassName")` at the definition site.
-- Asserting on log lines or on private helpers.
-- `time.sleep` or `retry` loops in tests.
-- Test data invented inline in 100 places instead of a fixture.
-- Stale fixtures left behind after a schema change.
-- A tolerance lowered to make a golden failure pass.
 
 ## How to adapt this to another stack
 

@@ -1,11 +1,9 @@
 ---
 name: infrastructure
-description: Use when writing or reviewing Terraform, Terragrunt, AWS infrastructure or CI/CD — three-file modules (main.tf/variables.tf/outputs.tf), root.hcl/env.hcl/terragrunt.hcl layout, dependency blocks with mock_outputs, mandatory tags, SQS/Lambda/S3/Firehose/IAM/SageMaker components, ECR deploy scripts, CI security templates, Docker. Load for any infra, deploy or pipeline-config change, a new module or environment, or a plan touching shared tags or state.
+description: Use when writing or reviewing Terraform, Terragrunt or other IaC — three-file modules, environments, cloud resources and CI/CD pipelines (Terraform/Terragrunt examples).
 ---
 
 # Infrastructure the way a principal engineer builds it
-
-Grounded in the repo's `terraform-terragrunt` rules and the `devops/infrastructure/**` trees of the verifier service, the create-decision API and the contextual matcher.
 
 ## The principle
 The module is the unit of change; the environment is an input. Every change should be reviewable in the plan, reproducible from remote state, and safe to apply to any environment.
@@ -32,7 +30,7 @@ devops/infrastructure/
 - Every module has **exactly three files**: `main.tf`, `variables.tf`, `outputs.tf`.
 - `terragrunt.hcl` order: include `root` → include `env` (`expose = true`) → `terraform { source = "${dirname(find_in_parent_folders("root.hcl"))}/modules/<name>" }` → `dependency` blocks → `inputs`.
 - Components: `sqs-input`, `sqs-dlq`, `sqs-s3-events`, `lambda-verifier`, `lambda-fanout`, `iam`, `firehose`, `model-gateway`, `cloudwatch-dashboard`, `s3-input-records`, `ecr`, `ecs-api`, `sagemaker`, `sagemaker-execution-role`, `secrets`, `eventbridge`, `glue`, `s3-table`.
-- One environment per AWS account. Add one by copying a folder and changing `env.hcl`, the state bucket and the lock table; encoding the environment in a name may be redundant, either is fine.
+- One environment per AWS account. Add one by copying a folder and changing `env.hcl`, the state bucket, the lock table and the Vault access group; encoding the environment in a name may be redundant, either is fine.
 
 **✅ Positive example**
 ```hcl
@@ -89,7 +87,7 @@ Why: a plan is the review surface. Headers, typed variables, described outputs, 
 - **Security:** `sqs_managed_sse_enabled = true`; IAM actions scoped to specific resources (never `*`); log retention set; VPC config for internal resources (MSK, RDS); never commit real VPC, subnet or security-group ids — placeholders only.
 - **Prohibited:** the `terraform` CLI (use `terragrunt`), hardcoded environment values in modules, resources without the standard tags, dependencies without `mock_outputs`, editing generated files (`backend.tf`, `provider.tf`, `aws_module.tf`).
 - **Commands:** `terragrunt init`, `terragrunt plan`, `terragrunt apply`, `terragrunt apply --all`, `terragrunt validate`, `terraform fmt -recursive modules/`, `terragrunt hclfmt devops/infrastructure/`.
-- **New infrastructure:** module first, then dev, then apply and promote to prod. "Use VPC configuration when accessing internal resources." Add an environment by copying a folder and updating `env.hcl`, the state bucket and the lock table.
+- **New infrastructure:** module first, then dev, then apply and promote to prod. "Use VPC configuration when accessing internal resources."
 
 **✅ Positive example**
 ```hcl
@@ -163,8 +161,14 @@ Why: the same shapes recur — bucket → queue → function, DLQ plus alarm, sc
 | Secrets | `secrets` module; LLM `secretsmanager` secret (`LLM_SECRET_NAME`) |
 | Model artifacts | ECR repository + image, build/push scripts, packaged model tar |
 
-- **Data flow:** `lambda-fanout` → `input-records` S3 → SQS → Lambda → Kafka; Firehose audit bucket; S3 lifecycle (7 days) as backup cleanup.
-- **Scaling:** ECS auto-scaling and API autoscaling come after a load test (`api`); min healthy threshold; do not guess numbers.
+- **Data flow:** `lambda-fanout` → `input-records` S3 → SQS → Lambda → Kafka; DLQ created before the input queue; Firehose audit bucket; S3 lifecycle (7–30 days) as backup cleanup.
+- **SageMaker:** serverless CPU (`ServerlessInferenceConfig`) → real-time GPU endpoint (`ml.g5.xlarge`, later `ml.g6.2xlarge`); autoscaling on `SageMakerVariantInvocationsPerInstance` with `autoscaling_target_utilization = 100` (requests per instance, not 0–1); delete the `OverheadLatency` alarm (cold start only); the model execution role must match the role on the target endpoint config; the shared endpoint stack owns the endpoint, SNS and alarms, the generated project owns only the model and inference component.
+- **Ephemeral storage:** set `ephemeral_storage_size` (512 default; 1024/4096 when pattern rules load at verify time).
+- **EKS / IRSA and secrets:** `aws-irsa` Terraform module, service-account annotation `eks.amazonaws.com/role-arn`, IAM policy scoped to the bucket (`s3:PutObject`, `s3:GetObject`, `s3:ListBucket`); bucket policy for IRSA; ECS Fargate + ALB + Grafana Alloy sidecar remote-writing `/metrics`; Vault session-manager sidecar on the Deployment, secrets fetched by an init script (or IRSA) — not Spring Cloud Vault.
+- **Env var names:** `AWS_REGION` was renamed `AWS_REGION_LOCATION` because `AWS_REGION` is reserved by Lambda; locals from a common Terragrunt remote state expose shared SNS topic ARNs.
+- **Scaling and alarms:** ECS auto-scaling and API autoscaling come after a load test (`api`), with a min healthy threshold; do not guess numbers. One alarm per failed SFN execution (>= 1 fail per period) and one for no successful executions (successful <= 0 over 2–4 h); two SNS topics (e.g. warning and page); the dashboard has sections, a per-catalog variable and a DLQ row; the alarm name says what failed.
+- **Glue + Lake Formation:** `terraform_data` + `local-exec` around `aws lakeformation grant-permissions` with `# ponytail: workaround for hashicorp/terraform-provider-aws#40724 — replace with aws_lakeformation_permissions once catalog_resource_id ships.`
+- **Iceberg tables:** `MERGE ... WHEN MATCHED AND source.creation_dt < target.creation_dt THEN UPDATE SET` stops out-of-order batches regressing.
 - **Infra MRs** change Terraform, Terragrunt, README and the rules file in one MR; apply on dev, promote stateful changes to prod manually.
 
 **✅ Positive example**
@@ -229,7 +233,26 @@ resource "aws_appautoscaling_target" "api" {
 }
 ```
 
-**Critical-thinking prompts:** What is the largest payload — if it is 300 KB, what does the queue carry and where does the body live? Who drains the DLQ, and what wakes them? Which alarm fires on a normal deploy, and how do you know?
+**✅ Positive example**
+```hcl
+module "sagemaker_inference" {
+  source                         = "../../modules/sagemaker-inference"
+  autoscaling_target_utilization = 100  # requests per instance, not a 0-1 fraction
+  # metric: SageMakerVariantInvocationsPerInstance
+}
+```
+
+**❌ Negative example**
+```hcl
+module "sagemaker_inference" {
+  source                         = "../../modules/sagemaker-inference"
+  autoscaling_target_utilization = 0.7  # copied a CPU target; this metric counts requests per instance
+  alarms                         = ["OverheadLatency"]  # cold-start only; fires on every scale-out
+}
+# The variant scales out on the first request; the latency alarm pages during normal cold starts.
+```
+
+**Critical-thinking prompts:** What is the largest payload — if it is 300 KB, what does the queue carry and where does the body live? Who drains the DLQ, and what wakes them? Which alarm fires on a normal deploy, and how do you know? Which of these values changes without a Terraform plan — a mutable image tag, an autoscaling target? What would disprove the load-test number: a larger payload, a cold start, a burst? When SageMaker shares an endpoint across models, who owns the alarm?
 
 ## Docker, builds and deployment
 Why: the image is what the environment runs, and the deploy script is the only step that should move it. Layer caching keeps feedback short; a non-root image and a fixed tag remove two incident classes.
@@ -237,6 +260,7 @@ Why: the image is what the environment runs, and the deploy script is the only s
 - Multi-stage `Dockerfile` with named targets (`api-runtime`, `consumer-lambda`); build args for pip/uv; copy `pyproject.toml` + `uv.lock` first for layer caching.
 - `devops/builder/build.sh`, `run.sh`; keep `.dockerignore` current; non-root image; install from the lock file; `uv sync --frozen`.
 - Deploy scripts (`deploy-consumer.sh`) build and push the image to ECR; they do **not** run Terragrunt or apply infrastructure.
+- **Lambda container image from ECR (not a zip):** `package_type = "Image"`, `image_uri`, `function_version` tag; runtime, handler and layers are not valid for the Image package type. The deploy script builds with buildx, pushes to ECR, writes `terraform.tfvars` and runs `terragrunt run-all apply`; a checked-in `devops/builder/Dockerfile` (pyenv + tfenv + terragrunt + AWS CLI, non-root) makes the build reproducible.
 - Image tags include the environment; deploy-script argument defaults are in the README; tests check the exact image name ("This is the wrong image name.").
 - `docker compose --profile test up --build --abort-on-container-exit` for tests; `uv run pytest` for the local fast loop.
 
@@ -288,20 +312,6 @@ terragrunt apply -auto-approve   # deploy script also changes infrastructure
 # The plan is never reviewed, and rollback means "rebuild an older commit".
 ```
 
-**Critical-thinking prompts:** What does rollback look like — redeploy an older tag, or re-run Terraform? Which layer changes on a code-only commit, and how long does CI spend rebuilding it?
-
-## 2025–2026 additions
-Why: containers, GPU endpoints and Lake Formation brought new failure modes — a rejected package type, a wrong scaling metric, an out-of-order batch. These are the shapes a principal engineer reached for as the platform moved.
-
-- **Lambda container image from ECR**, not a zip: `package_type = "Image"`, `image_uri`, `function_version` tag; "Note: runtime, handler and layers are not valid for Image package type". The deploy script builds with buildx, pushes to ECR, writes `terraform.tfvars` and runs `terragrunt run-all apply`; a checked-in `devops/builder/Dockerfile` (pyenv + tfenv + terragrunt + AWS CLI, non-root) makes the build reproducible.
-- **SageMaker:** serverless CPU (`ServerlessInferenceConfig`) → real-time GPU endpoint (`ml.g5.xlarge`, later `ml.g6.2xlarge`); autoscaling on `SageMakerVariantInvocationsPerInstance` with `autoscaling_target_utilization = 100` (requests per instance, not a 0–1 fraction); delete the `OverheadLatency` alarm (cold start only); the model execution role must match the role on the target endpoint config; the shared endpoint stack owns the endpoint, SNS and alarms, the generated project owns only the model and inference component.
-- **Ephemeral storage**: `ephemeral_storage_size` (512 default; 1024/4096 for the verifier when pattern rules load).
-- **EKS / IRSA:** `aws-irsa` Terraform module, service-account annotation `eks.amazonaws.com/role-arn`, IAM policy scoped to the bucket (`s3:PutObject`, `s3:GetObject`, `s3:ListBucket`); ECS Fargate + ALB + Grafana Alloy sidecar remote-writing `/metrics`. Vault session-manager sidecar on the Deployment, secrets fetched by an init script (or IRSA) — not Spring Cloud Vault.
-- **Env var names:** `AWS_REGION` was renamed `AWS_REGION_LOCATION` because `AWS_REGION` is reserved by Lambda. Locals from a common Terragrunt remote state expose shared SNS topic ARNs; each environment tree is copied (dev → staging → prod) with its own state bucket, lock table and Vault groupspace.
-- **Alarms and dashboards:** one alarm per failed SFN execution (>=1 fail per period) and one for "no successful executions in a long time" (successful <=0 over 2–4 h); `period` is the window in seconds; `treat_missing_data = "notBreaching"`; `datapoints_to_alarm = 1`; two SNS topics, `smoke` and `fire`; the dashboard has sections, a `$catalogId` variable and a DLQ row. Alarm descriptions can be informal ("Or don't. It is your choice.", "Get it back in operation!!") — the alarm name still says what failed.
-- **SQS / S3:** S3 event notification → SQS → Lambda with the payload in S3 ("Adjust fanout logic due to sqs msg size limit"); the DLQ is created before the input queue; visibility timeout >= Lambda timeout; S3 lifecycle as a backup (7–30 days); SSE on; public access blocked; bucket policy for IRSA.
-- **Glue + Lake Formation:** `terraform_data` + `local-exec` around `aws lakeformation grant-permissions` with `# ponytail: workaround for hashicorp/terraform-provider-aws#40724 — replace with aws_lakeformation_permissions once catalog_resource_id ships.`; Iceberg `MERGE ... WHEN MATCHED AND source.creation_dt < target.creation_dt THEN UPDATE SET` stops out-of-order batches regressing.
-
 **✅ Positive example**
 ```hcl
 resource "aws_lambda_function" "verifier" {
@@ -326,26 +336,7 @@ resource "aws_lambda_function" "verifier" {
 }
 ```
 
-**✅ Positive example**
-```hcl
-module "sagemaker_inference" {
-  source                         = "../../modules/sagemaker-inference"
-  autoscaling_target_utilization = 100  # requests per instance, not a 0-1 fraction
-  # metric: SageMakerVariantInvocationsPerInstance
-}
-```
-
-**❌ Negative example**
-```hcl
-module "sagemaker_inference" {
-  source                         = "../../modules/sagemaker-inference"
-  autoscaling_target_utilization = 0.7  # copied a CPU target; this metric counts requests per instance
-  alarms                         = ["OverheadLatency"]  # cold-start only; fires on every scale-out
-}
-# The variant scales out on the first request; the latency alarm pages during normal cold starts.
-```
-
-**Critical-thinking prompts:** Which of these values changes without a Terraform plan — a mutable image tag, an autoscaling target? What would disprove the load-test number: a larger payload, a cold start, a burst? When SageMaker shares an endpoint across models, who owns the alarm?
+**Critical-thinking prompts:** What does rollback look like — redeploy an older tag, or re-run Terraform? Which layer changes on a code-only commit, and how long does CI spend rebuilding it?
 
 ## CI/CD
 Why: cheap checks first keeps the pipeline short for the author; the Terragrunt wrapper and a manual apply keep the plan reviewable; secret detection keeps credentials out of YAML.
@@ -474,7 +465,7 @@ data "aws_iam_policy_document" "lambda_s3" {
 - [ ] The repo's rules file and the README follow the change.
 - [ ] `terragrunt plan` is clean on dev; the deploy script pushed only the image, not infrastructure.
 - [ ] No `terraform apply`, no hardcoded ids, no hand-edited generated or lock files.
-- [ ] A new environment has its own state bucket, lock table and Vault groupspace.
+- [ ] A new environment has its own state bucket, lock table and Vault access group.
 - [ ] Alarms and scaling numbers trace to a load test or a named assumption.
 
 ## Related skills

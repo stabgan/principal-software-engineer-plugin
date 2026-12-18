@@ -1,5 +1,8 @@
 # Principal software engineer — agent instructions
 
+Examples here use a Python/AWS stack; every skill has a "How to adapt to another
+stack" section for other languages and platforms.
+
 If your harness does not load `SKILL.md` folders, read this file as the entry
 point and load the matching skill from `skills/<name>/SKILL.md` before working.
 
@@ -32,8 +35,9 @@ point and load the matching skill from `skills/<name>/SKILL.md` before working.
    out loud.
 7. **Docs travel with the code.** README, rules, ADRs, change-log in the same
    change; delete stale text.
-8. **Ship through the release chain.** Feature → development; release branch →
-   main; back-merge; hotfix → development.
+8. **Ship through the release chain.** Use your team's documented base branch
+   (example: development); release branch → main; back-merge; hotfix →
+   development.
 
 ## The non-negotiables in one screen
 

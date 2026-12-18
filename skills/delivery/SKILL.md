@@ -1,6 +1,6 @@
 ---
 name: delivery
-description: Use when preparing branches, merge requests (MRs) / pull requests (PRs), release branches, MR/PR descriptions, README/ADR/rules docs or commit messages — one behaviour per MR, base on the development branch, release/vYYYY.MM.DD branches, "Problem: / Solution:" descriptions with per-file changes and test counts, review requests from a code owner and auto-merge, README diagrams/tables and repo rule files updated in the same MR. Load when writing a branch, MR, release note, doc or commit message.
+description: Use when preparing a branch, commit, merge request, release or docs for review — one behaviour, the why and the proof together.
 ---
 
 # Deliver the way a principal engineer delivers
@@ -15,7 +15,7 @@ A change with no problem statement and no test is a claim without evidence: the 
 
 ## Branches
 
-One branch is one behaviour. Use kebab-case, outcome-oriented names with the nature as a prefix, and base the branch on your team's development branch (`development`, or `develop` where that is the name). A second concern gets its own branch and MR.
+One branch is one behaviour. Use kebab-case, outcome-oriented names with the nature as a prefix, and use your team's documented base branch (example: `development`). A second concern gets its own branch and MR.
 
 Why: if a branch carries two behaviours, review stalls on the wrong one, CI signals blur, and a revert undoes both. If the base branch is wrong, the diff shows unrelated changes and the merge target hides the real change.
 
@@ -25,7 +25,7 @@ Why: if a branch carries two behaviours, review stalls on the wrong one, CI sign
 feature/add-verification
 feature/add-grafana-sidecar-to-ecs
 fix/api-robustness-audit
-fix/no-raw-record
+fix/empty-record
 fix/response-reason-on-kafka
 task/metrics
 task/field-level-metrics
@@ -34,12 +34,12 @@ revert-api-robustness-audit
 release/v2026.11.12
 ```
 
-Base is stated out loud: `"Please use development as your base branch."` When a second concern grows: "I agree with the change, but if that's okay I'd like to push for a more focused branch/task and split it off as its own MR."
+Base is stated out loud: `"Please use <base> as your base branch."` — your team's documented base branch (example: `development`). When a second concern grows: "I agree with the change, but if that's okay I'd like to push for a more focused branch/task and split it off as its own MR."
 
 ✅ Positive — revert as a new branch and MR, not a rewritten history:
 
 ```
-Revert "Merge branch 'fix/no-raw-record' into 'develop'"
+Revert "Merge branch 'fix/empty-record' into 'develop'"
 ```
 
 Consequence: the history keeps the original merge and adds the undo, so the next reader sees both.
@@ -58,7 +58,7 @@ Consequence: the reviewer must review two behaviours; reverting the rename also 
 "Here is the MR, based on main."   # wrong base: the diff carries unrelated work
 ```
 
-Consequence: the reviewer sees work from other branches and the merge target may miss the development branch.
+Consequence: the reviewer sees work from other branches and the merge target may miss the documented base branch.
 
 Critical-thinking prompts:
 - Could this branch be named by its outcome — and would a revert of it undo exactly one behaviour?
@@ -66,11 +66,27 @@ Critical-thinking prompts:
 
 ## Releases
 
-Releases follow a fixed chain. Weekly release branches are `release/vYYYY.MM.DD`; the MR title matches the branch (`release/v2026.11.12`, `Release/v2026.11.12`, `v2026.11.02 Release`). A feature MR merges into `development`; a release MR merges `development` → `main`; after the release, `Merge branch 'main' into 'development'` back-merges so the branches do not drift. Hotfixes go `hot-fix/…` into `development`, or as a `release/v…` hotfix to `development`.
+The invariant: every change reaches production through one reviewed path, the
+release name matches the change it carries, and the way back is planned before
+the cut. Long-lived branches do not drift, and a hotfix returns to the main line
+before the next release. Branch names, cadence and merge direction are your team's documented flow — write them down.
 
-Why: without a named release branch and a back-merge, `main` and `development` drift, a hotfix gets lost on one side, and the release note cannot list what shipped.
+Why: without a named release point and a back-merge, the long-lived branches
+drift, a hotfix gets lost, and the release note cannot list what shipped.
 
-✅ Positive — one weekly release branch, one matching title, one listed change set:
+Example team flow — a weekly release on a GitLab-style forge:
+
+```
+weekly release branch:  release/vYYYY.MM.DD
+feature MR:             feature branch -> development
+release MR:             development -> main
+back-merge:             Merge branch 'main' into 'development'  # after the release
+hotfix:                 hot-fix/<outcome> -> development (or a release/v… hotfix to development)
+title:                  matches the branch (release/v2026.11.12, Release/v2026.11.12, v2026.11.02 Release)
+```
+
+✅ Positive — one weekly release branch, one matching title, one listed change set
+(or just the version when the commit list is the description):
 
 ```
 branch: release/v2026.11.12
@@ -79,26 +95,26 @@ body:   (<ul><li>Fix duplicate-record guard</li><li>Add title capitalization
         for the create-decision API</li></ul>)
 ```
 
-or just the version when the commit list is the description. Hotfixes say what was fixed:
+Hotfixes say what was fixed:
 
 ```
 hot-fix/fix-response-reason-on-kafka -> development
 body: Fixed the response reason on the kafka topic when the handler is skipped.
 ```
 
-✅ Positive — the back-merge closes the loop: run `Merge branch 'main' into 'development'` after the release.
+✅ Positive — the back-merge closes the loop: run `Merge branch 'main' into 'development'` after the release (in the example flow).
 
 ❌ Negative — an undated branch or a release that never comes back:
 
 ```
 release-fixes                          # no date; next week's hotfix cannot be told apart
-release/v2026.11.12 -> main            # no "Merge branch 'main' into 'development'"
+release/v2026.11.12 -> main            # no back-merge to the long-lived branch
 ```
 
-Consequence: `main` and `development` diverge, and the next release MR shows other people's commits.
+Consequence: the long-lived branches diverge, and the next release MR shows other people's commits.
 
 Critical-thinking prompts:
-- If a hotfix ships straight to `main`, who puts it back on `development` before the next cut?
+- If a hotfix ships straight to the main line, who puts it back on the release line before the next cut?
 - What would the release note say if this MR were the only thing that shipped?
 
 ## MR titles
@@ -115,13 +131,13 @@ Bugfix: Optimize collect_sibling_evidence call
 Bug fix: Send at most ten candidates to the kafka results topic
 fix: stabilize API test suite and robustness audit
 Task: Observability and metrics
-Task/firehose output
-Integration/create decision api
-Upgrade to model version 5.5
-Specific rules update for CreateDecisionApi
-Resolve TICKET-1234 "Add live broadcaster catalogs"
-TICKET-6654 Don't create multi-episode records
-[Prod Release] Add title capitalization for the create-decision API
+Task/stream output
+Integration/create results api
+Upgrade to the latest model version
+Specific rules update for DecisionHandler
+Resolve TICKET-1234 "Add results cache endpoint"
+TICKET-1234 Reject duplicate decisions for one request
+[Prod Release] Add title capitalization for the results API
 ```
 
 ❌ Negative:
@@ -134,7 +150,7 @@ feat(verifier): refactor(handler): fix
 
 Consequence: nobody knows whether to read it now, and it cannot be found by searching the history later.
 
-✅ Positive — a small change still gets a plain title that says what it does: `Firehose script to compare between two folders`; the description carries the why.
+✅ Positive — a small change still gets a plain title that says what it does: `Script to compare two folders`; the description carries the why.
 
 ❌ Negative — a meaningless title whose only content is a typo or a shrug: `smal fix`. Consequence: the description carries the why, but the title carries nothing a reader would search for.
 
@@ -183,9 +199,8 @@ Solution: Refactored _execute to use index tracking instead of filtering:
      - test_verifier_keeps_order_when_removing_handler — order contract
      - test_verifier_ignores_unsupported_verified — the guard
 
-Numbers: this occurred about 1% of the time (over a 15 hour period for
-18k invocations); 94% of the errors were mismatches; end-to-end went down
-from ~90-100 seconds to ~10 seconds.
+Numbers: this happened in about 1 in 100 requests (illustrative example);
+end-to-end latency went from about 100 s → 10 s (illustrative).
 
 Follow-ups: the alarms and dashboards can ship in a later MR.
 ```
@@ -207,12 +222,12 @@ How to add a new source:
 ✅ Positive — bug description with the guard:
 
 ```
-Problem: In TICKET-1234 we mapped to the repackaged program instead of
-the original. No repackaging requirements exist yet.
+Problem: In TICKET-1234 we read the cached value instead of the fresh one.
+No freshness rules exist yet.
 
-Solution: keep mapping to the original program and make it a hard guardrail.
-Guard: tests fail if a future change maps the repackaged program.
-Follow-up: repackaging requirements tracked in TICKET-2234.
+Solution: read the fresh value and make it a hard guardrail.
+Guard: tests fail if a future change reads the cached value.
+Follow-up: freshness rules tracked in TICKET-1234.
 ```
 
 And state the prerequisites rather than hiding them: "Prerequisite: the document format must land first. After that training fix, we can fix this again in a follow-up MR."
@@ -254,7 +269,7 @@ Resolving a comment: "That's fair — I updated the handler and added a test. Th
 
 ❌ Negative — re-requesting on every push. Consequence: the reviewer gets three notifications for one typo; they start ignoring review requests.
 
-❌ Negative — two MRs for the same behaviour both open (`#57 "Add guardrail for repackaged program"`, `#58 "Add guardrail for repackaging"`). Consequence: two sets of review comments, one merged and the other left to rot; the history has two answers to one question.
+❌ Negative — two MRs for the same behaviour both open (`#57 "Add guardrail for retried events"`, `#58 "Add guardrail for retries"`). Consequence: two sets of review comments, one merged and the other left to rot; the history has two answers to one question.
 
 Critical-thinking prompts:
 - Which merge check has not run yet — and is the MR really ready before it passes?
@@ -262,32 +277,66 @@ Critical-thinking prompts:
 
 ## Commit messages
 
-One line, present tense, plain: "Prevent recurrent bad mappings", "Add guardrails when episodes are matched to shows", "Fix top candidate extract logic", "Add log lines to print lambda logs", "S3 Delete Handler". The body, when present, explains the why, the incident or ticket, and the only delta; it references related files. Put the ticket id in the subject when the work is tracked. Keep commits small by concern; after review, make a new commit instead of amending.
+One line, present tense, plain: "Prevent duplicate decisions for one request",
+"Add guardrail when an event is matched to an existing record", "Fix candidate
+ordering in the selector", "Add log lines to the handler". The body explains the
+why, the incident or ticket, and the only delta, and references related files.
+Put the ticket id in the subject when the work is tracked. Keep commits small by
+concern; after review, make a new commit instead of amending.
 
-Why: git log is the first tool in an incident; "wip" and "fix" tell you nothing. Keeping a ticket id in the subject lets the commit travel with the change into release notes.
+Why: git log is the first tool in an incident; "wip" and "fix" tell you nothing.
+A ticket id in the subject lets the commit travel with the change into release notes.
 
 ✅ Positive:
 
 ```
-Prevent recurrent bad mappings
-Add guardrails when episodes are matched to shows
-Fix top candidate extract logic
-Add log lines to print lambda logs
+Prevent duplicate decisions for one request
+Add guardrail when an event is matched to an existing record
+Fix candidate ordering in the selector
+Add log lines to the handler
 ```
 
 With a body:
 
 ```
-Prevent recurrent bad mappings
+Prevent duplicate decisions for one request
 
-TICKET-13306: the caller now gets the original program instead of the
-repackaged one. No repackaging requirements exist yet, so this is a hard
-guardrail against the same complaint.
+TICKET-1234: the caller now gets the original event instead of the retried
+copy. No dedupe requirements exist yet, so this is a hard guardrail against
+the same complaint.
 
-Related: consistent with [show_episode_mismatch.py](src/matching/show_episode_mismatch.py).
+Related: consistent with [duplicate_guard.py](src/pipeline/duplicate_guard.py).
 ```
 
-Follow-ups after review are new commits: `Review fix: add the missing NORMAL candidate case`.
+✅ Positive — deliberate states and clean-up:
+
+```
+empty commit to allow worktree creation
+clean up for release            # unused field + serverless config + alarms in one commit
+Fix merge artifact w.r.t. additional metadata and null field
+Revert "Merge branch 'fix/empty-record'"
+```
+
+✅ Positive — removal in one commit, fixtures updated with it:
+
+```
+Remove the legacy override field
+
+  src/config/settings.py    drop the field
+  tests/fixtures/*.json     strip the field from every fixture
+```
+
+✅ Positive — a temporary skip with an owner and a plan:
+
+```
+@pytest.mark.skip(reason="Temporary skip, owner: @team")
+def test_handles_empty_input():
+    ...
+```
+
+Skip with an owner and fix it in the following commits rather than leave the suite red; a skip without an owner is how a red suite disappears.
+
+Follow-ups after review are new commits: `Review fix: add the missing case`.
 
 ❌ Negative:
 
@@ -299,9 +348,13 @@ wip
 
 Consequence: `git log --oneline` cannot tell an on-call which change broke production, and the release note has nothing to list.
 
+❌ Negative — hiding the suite: `pytest.skip("broken", allow_module_level=True)`. Consequence: the tests vanish from CI and nobody owns them; the red is invisible but the debt is not.
+
 Critical-thinking prompts:
 - Does the subject alone tell an on-call what behaviour changed?
 - Is the ticket id in the subject because the work is tracked — or merely because it is easy to copy?
+- When the suite goes red, does the very next commit restore it — or is there a plan?
+- If this commit were reverted tomorrow, would a new reader know what it was protecting?
 
 ## Docs (write in the same MR)
 
@@ -341,66 +394,17 @@ Critical-thinking prompts:
 - Which doc would tell a new teammate that this new rule exists? Does this MR touch it?
 - Who else must change when a new case lands — the README, the rule file, the standards doc, or all three?
 
-## Commit patterns from the full history
-
-The history shows the habits to copy. Ticket id in the subject with the change in plain words: `TICKET-6654 Don't create multi-episode records`, `TICKET-1268 …`, `TICKET-563 Productionalize Description Translation API`, `TICKET-171 Run Training Pipeline based on Start of month`. An empty commit is fine as the base of a worktree: `empty commit to allow worktree creation`. A final `clean up for release` commit deletes the unused field, the serverless config and the alarms in one go. When a suite has to go green later, skip 15 tests with `@pytest.mark.skip` ("Working translation dev") and fix them in the following commits rather than leave the suite red. Strip a removed field from 30 fixtures in the same commit as the removal. Name the artifact, not just "fix": `Fix merge artifact w.r.t. additional metadata and null raw record`. Revert a merged branch as a new commit: `Revert "Merge branch 'fix/no-raw-record'"`. A small title with a typo is survivable when the description carries the why (`Firehose script to compare between two folders`, `Upgrade to model version 5.5`, `lessen title match rules`) — but fix the typo when you can.
-
-Why: this is the rhythm people learn by reading the log. Every commit should either move the behaviour, keep the suite honest, or record a deliberate temporary state with a plan.
-
-✅ Positive:
-
-```
-TICKET-6654 Don't create multi-episode records
-empty commit to allow worktree creation
-clean up for release            # unused field + serverless config + alarms in one commit
-Fix merge artifact w.r.t. additional metadata and null raw record
-Revert "Merge branch 'fix/no-raw-record'"
-```
-
-✅ Positive — removal in one commit, fixtures updated with it:
-
-```
-Remove the legacy override field
-
-  src/config/settings.py     drop the field
-  tests/fixtures/*.json      strip the field from 30 fixtures
-```
-
-✅ Positive — temporary skip with an owner:
-
-```
-@pytest.mark.skip(reason="Working translation dev")
-def test_translation_handles_empty_input():
-    ...
-```
-
-❌ Negative:
-
-```
-oops
-fix again
-revert revert
-```
-
-Consequence: someone fixes the same "fix" twice and the real change disappears in the noise.
-
-❌ Negative — hiding the suite: `pytest.skip("broken", allow_module_level=True)`. Consequence: 15 tests disappear from CI and nobody owns them; the red is invisible but the debt is not.
-
-Critical-thinking prompts:
-- When the suite goes red, does the very next commit restore it — or is there a plan?
-- If this commit were reverted tomorrow, would a new reader know what it was protecting?
-
 ## Commit checklist
 
 Why: the checklist is the last read before the reviewer sees the diff — skipping a box is how a mixed or stale MR reaches review.
 
-- [ ] Branch off `development`; one behaviour; the name says the outcome.
+- [ ] Branch off your team's documented base branch (example: `development`); one behaviour; the name says the outcome.
 - [ ] Title `Feature:` / `Bugfix:` / `fix:` / `Task:` with the ticket id when tracked.
 - [ ] Description: `Problem:` / `Solution:`, numbered per-file changes, tests added, before/after numbers when measured, follow-ups.
 - [ ] README updated (diagram, tables) and any repo rule file if the practice changed; `docs/change-log.md` updated.
 - [ ] New env vars in the README table; new metrics in the metrics table.
 - [ ] Review requested from a code owner; auto-merge enabled once checks pass; marked ready when it is.
-- [ ] For releases: `release/vYYYY.MM.DD` branch to `main`; back-merge to `development`.
+- [ ] For releases: the documented release branch and matching title; the back-merge closes the loop (example: `release/vYYYY.MM.DD` → `main`, then back-merge to `development`).
 - [ ] Ticket id in the commit subject when the work is tracked; commit body explains the why.
 
 ✅ Positive — a checklist that changes the outcome: "Is the second behaviour in this diff?" — yes, split it into its own MR before pushing; "Did the env var table change?" — yes, the README row is in this MR.
@@ -432,7 +436,7 @@ The shape is the same on any forge; only the buttons change.
 A principal engineer rejects, in this area:
 
 - MRs that mix two behaviours — "if that's okay, let's split that into its own branch/MR."
-- A branch based on the wrong branch (an MR against `main` that should target `development`, or a hotfix that never goes back to `development`).
+- A branch based on the wrong branch (an MR against `main` that should target your documented base branch, or a hotfix that never goes back).
 - Docs left stale: README, rule files, ADR or policy docs that the change invalidates.
 - A release note without the change list or the commit count.
 - A ticket id missing when the work is tracked — and a ticket id that is only decoration when it is not.
@@ -453,4 +457,3 @@ A principal engineer rejects, in this area:
 | `principal-software-engineer:infrastructure` | Infra MRs and their runbooks. |
 | `principal-software-engineer:llm-verification` | Verification pipeline specifics behind an MR's evidence. |
 | `principal-software-engineer:domain-glossary` | Terms used in titles, descriptions and docs. |
-| `principal-software-engineer:delivery` | This skill. |

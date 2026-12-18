@@ -1,344 +1,402 @@
 ---
 name: domain-glossary
-description: Use when reading or writing code, tests, docs, or MRs/PRs in a record-matching, entity-resolution, or verification domain and a term is unfamiliar — record, RecordData, record_id, source id, canonical id, canonical id record, catalog / mapping scheme, parent id / program id, root / parent, original air date, earliest list date, description/title/episode language, candidate types, match types, cross-map, create decision, guardrail, must-match, evidence store, golden set, response ETL, audit record. Also load when building a glossary for a team's domain. Load to name the right model, field and vocabulary, and to build your own glossary from this template.
+description: Use when a domain term is unfamiliar or you need to build or update a team glossary for any stack.
 ---
 
-# Domain glossary: name the things precisely
+# Domain glossary: one name per concept
 
 ## The principle
 
-One concept gets one name. The same concept has one spelling in Python, one in JSON, one in SQL, and one in prose, and every reader can find it here. The glossary is the contract between the people who name things and the people who search for them.
+One concept gets one canonical name. Every layer spells that name its own way — `snake_case` in
+Python, `camelCase` on the JSON wire, a column name in SQL, or whatever the layer uses — and every
+reader can find the chosen spelling, the owning repo and the rejected synonyms in one place. The
+glossary is the contract between the people who name things and the people who search for them.
 
 ## Why it matters
 
-Without it, every reader invents a synonym that looks plausible: `record_id` becomes `sourceId`, `canonical_id` becomes `programId`, `UPSTREAM_VERIFIED` is compared against `"verified"`. The code still runs, so nobody notices until a new team member greps for the term and finds nothing, a metric splits into two dimensions, a guardrail and a matcher parse different fields, or a cross-map lookup misses because one side sent a root number and the other sent a canonical id. Naming drift is silent; a glossary is how you notice it before production does.
+Without a glossary, every reader invents a synonym that looks plausible: `record_id` becomes
+`sourceId`, `canonical_id` becomes `programId`, `UPSTREAM_VERIFIED` is compared against
+`"verified"`. The code still runs, so nobody notices until a new teammate greps for the term and
+finds nothing, one metric splits into two dimensions, a guardrail and a matcher disagree on a field,
+or a lookup misses because one service sent `canonical_id` and the other sent `parent_id`. Naming
+drift is silent; a glossary is how you notice it before a customer does.
 
-## How to use this glossary
-
-Use the exact spellings shown here. camelCase in JSON, snake_case in Python, and the same word in prose and commit messages. A field named `canonical_id` in Python and `canonicalId` in JSON is one concept; `canonicalId` in Python or `canonicalID` in JSON is a second concept nobody meant to create.
-
-If a term you need is not here, do not guess and do not invent a spelling. Read the owning repo — the verifier service for verification, the create-decision API for create rules, the upstream matching service for the candidate contract — and add the term here in the same change.
-
-✅
+**✅ Positive — one canonical name, one spelling per layer.**
 
 ```python
 # Python uses snake_case; the JSON on the wire uses camelCase.
-class Candidate(BaseModel):
+class RecordData(BaseModel):
+    record_id: str
     canonical_id: str
-    match_type: MatchType
+    record_type: RecordType
 ```
 
 ```json
-{"canonicalId": "EP012345678901", "matchType": "cross-map"}
+{"recordId": "rec-001", "canonicalId": "can-001", "recordType": "STANDARD"}
 ```
 
-❌
+**❌ Negative — a second spelling of the same concept.**
 
 ```python
-candidate.canonicalId             # wrong layer: no such field on Candidate
-candidate.canonicalID             # invented spelling; every grep for it misses
+record.id                         # wrong layer: no such field on RecordData
+record.canonicalID                # invented spelling; every grep for it misses
 json.loads(body)["canonical_id"]  # wrong case on the wire -> KeyError in prod
 ```
 
-Ask yourself: what will a new teammate type into search when they need this concept — and does the repo answer with the same word? Which service owns this term, and does the name in the code match the name in the docs and the ticket?
+Ask yourself: what will a new teammate type into search for this concept — and does the repo answer
+with the same name? Which two layers disagree about this field's spelling right now?
+
+## What every glossary row carries
+
+A row is condensed, but complete. Each one names:
+
+- **canonical term** — the single spelling used in prose and commit messages.
+- **meaning** — one line describing what the concept is, not how it behaves.
+- **per-layer spelling** — Python field, JSON field, SQL column, config key, or whatever each layer uses.
+- **owning repo or service** — the one place a rename starts and a disagreement is settled.
+- **enum values and sentinel rules** — real values, absent markers, nullability and case.
+- **rejected synonyms** — the names that were considered and must not come back.
+- **defining type or link** — where the type lives, so a search finds the code.
+
+A glossary row is not a substitute for a type, a schema or a test. It tells the reader which one to
+open. If two rows describe the same term, keep one and point the other table at it.
+
+Ask yourself: if I read only this row, could I name the field in Python, in JSON and in SQL without
+opening the repo? Could I tell which repo owns the rename?
+
+## How to use the glossary
+
+Use the exact spelling in the row, not a spelling you like better: the canonical term in prose and
+commit messages, the per-layer spelling in each language, and the enum value wherever a flag lives.
+A field named `canonical_id` in Python and `canonicalId` in JSON is one concept; `canonicalId` in
+Python or `canonicalID` in JSON is a second concept nobody meant to create.
+
+If a term you need is not in the glossary, do not guess and do not invent a spelling. Read the owning
+repo or service named by the type, take its name, and add the row in the same change.
+
+**✅ Positive — look the term up, then use the layer spelling.**
+
+```python
+# The row says record_id in Python, recordId on the wire.
+record_id = body["recordId"]
+```
+
+**❌ Negative — guessing the name in one layer.**
+
+```python
+sourceId = body["recordId"]   # prose and code now use two names for one field
+```
+
+Ask yourself: if this term is missing from the glossary, which repo do you read before adding it?
+Who settles the name when two services disagree?
 
 ## How to write your own glossary
 
-Copy this file's shape and change the tables. The rules that keep a glossary useful:
+Copy the shape below and change the rows. The rules that keep a glossary useful:
 
-- One table per concept group, not one giant table. A reader arrives with a question about one part of the domain.
-- One canonical spelling per concept, with the layer spellings in the row (Python field, JSON field, DB column).
+- One table per concept group, not one giant table. A reader arrives with a question about one part
+  of the domain.
+- One canonical spelling per concept, with the per-layer spelling in the row: Python field, JSON
+  field, SQL column, config key, whatever each layer uses.
 - Name the owning repo or service. A term without an owner cannot be changed safely.
 - List the synonyms you reject. The next reader needs to know they were considered and dropped.
-- Link to the code that defines the type, so a rename has an obvious place to start.
-- Update the table in the same MR (or PR) as the rename. A rename that leaves the glossary stale is worse than no glossary, because people still trust it.
+- Name the enum values, not raw strings; the serialized form is not the contract.
+- Write sentinel rules where they are used: which value means "absent", and whether the column is
+  nullable.
+- Describe the field in the schema and point at the row; a field with no description is a field two
+  people will read differently.
+- Link the row to the defining type, so a rename has an obvious place to start.
+- Update the glossary in the same MR or PR as the rename. A stale glossary is worse than none,
+  because people still trust it.
+- Define each term exactly once. Other tables point to the row; they do not restate it.
 - Keep the why to one line. If the name is good, the meaning is short.
 
-✅
+**✅ Positive — a row a reader can act on.**
 
 ```markdown
-| **canonical id** | Program id on the canonical side. `canonical_id` in Python, `canonicalId` in JSON. Owner: verifier service. Reject: programId, guid, source id. |
+| **canonical_id** | Resolved id on the canonical side. `canonical_id` in Python, `canonicalId` in JSON. Owner: create-decision API. Reject: programId, canonical key. |
 ```
 
-❌
+**❌ Negative — a row that answers nothing.**
 
 ```markdown
-| id | some id |   # which id? which layer? which service?
-| Program ID | the program id |   # wrong case, no layer spelling, no owner, no rejected synonyms
+| id | some id |
+| Canonical ID | the canonical id |
 ```
 
-Ask yourself: if I rename this field tomorrow, does the glossary change in the same MR — and does the rename have a link to follow? What would a new teammate search for, and would this row match that search? Could an outsider tell which of these two terms is the rejected one?
+Ask yourself: is this a new concept or a new spelling of an old one? If I rename this field
+tomorrow, which rows and files change in the same MR? Which rejected synonym is most likely to creep
+back?
 
-## The object being matched
+## Example glossary
 
-| Term | Meaning |
-| --- | --- |
-| **record** | One incoming record to match to a canonical program: title(s), `groupTitle`, description(s), cast, dates, season/episode, source call signs. In `RecordData`. |
-| **source id** | The incoming record's id from the source system (`record_id`, `record_id` on the wire). The Kafka message key is the `record_id`. |
-| **remote id** | The source system's own id (`remoteId`); in tests `record_id` is `catalogId:remoteId`. |
-| **catalog / catalog_id** | The mapping scheme or catalogue, e.g. `"cat-a"`, `"cat-b"`. A metric dimension. |
-| **mapping scheme** | A catalogue's mapping rules (`mapping_scheme_id`, `mapping_scheme_name`, `mappingSchemeId`). |
-| **source** | Call-sign list (`source` / `primary_source`); `original_source` on the top candidate. |
-| **raw_record** | The upstream diagnostics payload containing the record, `config`, `additionalMetadata` (`raw_record.record`). |
-| **raw_candidates** | Candidates from the upstream matching service before parsing; `topCandidates` is the shortlist in diagnostics. |
+The tables and pairs below are a **worked example** from a record-matching pipeline. They exist to
+show the shape of a glossary, and the vocabulary is deliberately neutral — replace every term with
+the names of your own domain. Each term appears in exactly one table; another section that needs it
+points back here.
 
-✅
+### Records and identifiers
+
+| Term | Meaning and layer spellings | Owner | Reject |
+| --- | --- | --- | --- |
+| **record** | One incoming item to match to a canonical record: `title`, `source`, `metadata`, dates and languages. `record` in Python and JSON. | verifier service | item, entry |
+| **RecordData** | The typed payload for a record: `record_id`, `record_type`, `title`, `source`, `metadata`. `RecordData` in Python and JSON. | verifier service | IncomingRecord, Record |
+| **record_id** | The record's id from the source system; also the message key. `record_id` in Python, `recordId` in JSON. | verifier service | sourceId, uid |
+| **external_id** | The source system's own id for the item; never the canonical id. `external_id` in Python, `externalId` in JSON. | upstream matching service | remote key |
+| **canonical_id** | The resolved id on the canonical side, opaque to callers. `canonical_id` in Python, `canonicalId` in JSON. | create-decision API | programId, canonical key |
+| **parent_id** | The id of the parent program that owns a canonical id. `parent_id` in Python, `parentId` in JSON. | create-decision API | root id, group id |
+| **program_id** | The id of the program a canonical record belongs to. `program_id` in Python, `programId` in JSON. | create-decision API | owner id, owner ref |
+| **record_type** | The kind of record (`RecordType` enum), used to pick a matching path. `record_type` in Python, `recordType` in JSON. | verifier service | kind, category |
+| **title** | The display title of the record. `title` in Python and JSON. | verifier service | name, label |
+| **source** | The ingestion source the record came from. `source` in Python and JSON. | verifier service | origin, feed |
+| **metadata** | Free-form source payload attached to a record; never parsed for identity. `metadata` in Python and JSON. | verifier service | extras, raw |
+| **published_on** | When the record was first published; nullable date. `published_on` in Python, `publishedOn` in JSON. | verifier service | release date |
+| **earliest_seen_on** | The earliest date the record was observed; nullable, used for ordering. `earliest_seen_on` in Python, `earliestSeenOn` in JSON. | verifier service | first seen, earliest date |
+| **description_language** | Language code of the record's description. `description_language` in Python, `descriptionLanguage` in JSON. | contextual matcher | language, lang |
+| **title_language** | Language code of the record's title. `title_language` in Python and on the wire (JSON). | contextual matcher | title lang |
+| **episode_language** | Language code of a record's episode-specific text; nullable, with a documented absent sentinel. `episode_language` in Python and on the wire (JSON). | contextual matcher | episode lang |
+
+`record_id` identifies the incoming record; `external_id` is the source system's id; `canonical_id`
+is owned by the create-decision API; `parent_id` and `program_id` are its hierarchy. Do not
+re-declare an identifier type; use the one defined by its owner.
+
+**✅ Positive — construct the typed model with the recorded names.**
 
 ```python
-class RecordData(BaseModel):
-    record_id: str        # source id; also the Kafka key
-    source: str           # call-sign list
+record = RecordData(
+    record_id=body["recordId"],
+    external_id=body["externalId"],
+    record_type=RecordType(body["recordType"]),
+)
 ```
 
-❌
+**❌ Negative — a second name for the model and for its key.**
 
 ```python
-class IncomingRecord(BaseModel):   # a second name for the same model
-    raw_id: str                    # a third name for record_id
+record = IncomingRecord(        # a second name for RecordData
+    raw_id=body["recordId"],    # third name for record_id
+)
 ```
 
-Ask yourself: is this a new concept or a new spelling of an old one? What breaks if the Kafka key is not the `record_id` — who relies on that ordering or partitioning?
+Ask yourself: does the consumer expect `canonical_id`, `external_id` or `parent_id` here — and what
+breaks if I send the wrong one? Which helper resolves the parent id, and how many places compute it
+a second time?
 
-## Identifiers and hierarchy
-
-| Term | Meaning |
-| --- | --- |
-| **canonical id** | Program id on the canonical side: a 2-char prefix + digits, e.g. `EP012345678901`, `SH032189920000`, `MV...`, `TE...`. Prefix = program type: `EP` episode, `SH` show/series, `MV` movie, `TE` title. |
-| **show number** | `canonical_id[2:-4]` — the digits between the 2-char prefix and the 4-char suffix; matches `EP` records to a show (`_canonical_id_utils`). |
-| **root number** | Strip the 2-char prefix, 4-char suffix and leading zeros from a canonical id — the language-independent identity used by the cross-map. |
-| **parent id / program id** | Parent program id (the show's program id); `parent_root_id`, `parent_canonical_id`, `parentRootId`, `parentLeafId`. |
-| **program id / pid** | Program id for an episode or movie under a parent id; `parentProgramId`, `programId`. |
-| **root / parent** | `root_id` / `rootId` (the cross-map set root), `parent_id` (`SH...`), `parent_or_child` (1 child, 0 parent), `root_prefix` (`SH`/`EP`). |
-| **canonical_ids** | `CanonicalIdRecord` list on a candidate: `parent_or_child`, `dlang`, `elang`, `tlang`, `parent_id`, `canonical_id`. |
-
-Reuse the existing identifier type and helper; do not define a second one that looks the same.
-
-✅
+**✅ Positive — resolve a relationship through the one helper that owns it.**
 
 ```python
-ids = [CanonicalIdRecord(
-    canonical_id=c.canonical_id, parent_or_child=1, dlang=c.dlang,
-)]
-root = root_number(canonical_id)   # the existing helper
+parent = resolve_parent(canonical_id)   # maps canonical_id -> parent_id
 ```
 
-❌
+**❌ Negative — a second implementation of the same relationship.**
 
 ```python
-ids = [{"id": c.canonical_id, "is_child": True}]   # new shape, new keys
-root = canonical_id[2:].lstrip("0")   # second root implementation; drops the 4-char suffix
+parent = canonical_id.rsplit("/", 1)[0]  # a new canonical format breaks this copy
 ```
 
-Ask yourself: does the cross-map expect a root number or a full canonical id — and what goes wrong if I send the other one? If a new prefix lands, how many places compute the show number and the root number?
+Language and date fields are where sentinels hide. In this example `published_on` and
+`earliest_seen_on` are nullable dates, while `episode_language` uses a documented absent sentinel.
+Read the row and test for that value; never substitute one convention for the other.
 
-## Languages and dates
-
-| Term | Meaning |
-| --- | --- |
-| **dlang** | Description language code (int); compared against `preferred_version_mapping_languages` (`["en", "en-AU"]`). |
-| **tlang** | Title language code. |
-| **elang** | Episode language code (`-1` when absent). |
-| **preferred_version_mapping_languages** | The catalog's preferred description languages, from `raw_record.config`. |
-| **original air date (OAD)** | When the program originally aired: `originalAirDate`, `original_air_date`. |
-| **earliest list date (ELD)** | Nullable date used for date alignment; `eld` in contextual matching; `earliest_list_date` on the record. |
-| **seasonNum / seasonEpisodeNum** | Season and episode numbers; `-1` sentinel means "not present". |
-| **releaseYear / runtimeDuration** | Year of release (int) and duration `HH:MM:SS` / minutes. |
-
-✅
+**✅ Positive — test for the documented sentinel or null.**
 
 ```python
-# dlang is an int code; compare against the catalog's preferred list.
-if record.dlang in catalog.preferred_version_mapping_languages:
+# The rows say which dates are nullable and which values are sentinels.
+if record.published_on is None:
     ...
-
-# elang uses a sentinel when the episode has no language.
-if candidate.elang == ELANG_ABSENT:   # ELANG_ABSENT = -1
+if candidate.episode_language == ABSENT_LANGUAGE:   # documented sentinel, never None
     ...
 ```
 
-❌
+**❌ Negative — probing a value neither the row nor the database uses.**
 
 ```python
-if record.dlang == "en":    # dlang is an int; never matches
+if record.earliest_seen_on == "":          # neither nullable nor a documented sentinel
     ...
-if candidate.elang is None: # "absent" is -1, not None
+if candidate.episode_language is None:     # the row says absent is a sentinel, not None
     ...
 ```
 
-Ask yourself: is `-1` a real value or a sentinel — and does the other service treat it the same way? What happens when the record's language is not in the preferred list? Is the earliest list date nullable in the DB too, or only here?
+Ask yourself: is this date nullable in the database too, or only in this service? What does each
+service do when the language is absent — sentinel or null?
 
-## Candidates and decisions
+### Candidates and decisions
 
-| Term | Meaning |
-| --- | --- |
-| **candidate** | A proposed match (`Candidate`): `canonical_id`, `confidence`, `match_type`, `candidate_type`, `verification_reason`, `simple_reasoning`. |
-| **candidate_type** | `NORMAL`, `UPSTREAM_VERIFIED`, `VERIFIED`, `UNSUPPORTED_VERIFIED`. Promotion only ever goes to `VERIFIED`. |
-| **match_type** | How it was matched: `cross-map`, `llm-rule`, `llm-rule-simple-ep`, `rule-based`, `synonym`, `episode-family match`. |
-| **UPSTREAM_VERIFIED / VERIFIED** | Candidate already marked by the upstream matching service / promoted after verification. Never set by a guardrail (guardrails run last). |
-| **guardrail** | A finalization handler (`@register_guardrail`) that can demote, restore `original_payload`, or mark `UNSUPPORTED_VERIFIED` and record `guardrail_rejection`. |
-| **must-match** | A catalog-scoped rule that can drop candidates before fast paths (`must-match-rules`, `MustMatchHandler`). |
-| **synonym match** | High-confidence (≥90%) match from `parentSynonymCanonicalIds` records; `SynonymMatchHandler`. |
-| **rule-based match** | Deterministic metadata rules: title+season+episode, or OAD + (title or season+episode); `RuleBasedMatcherHandler`. |
-| **simple pattern** | `EP` candidate whose show number matches a parent synonym `EP` record → `ProgramMatchConsolidated` DSPy check; `SimplePatternMatchingHandler`. |
-| **episode-family match** | LLM gate on a `VERIFIED` candidate with `matchType` `episode-family match`; confirm → `STOP`, reject → demote to `NORMAL`. |
-| **cross-map** | Version mappings across schemes (`cross_map_statistics`, `cross_map_catalog_schemes`, `cross_map_agreements`, `crossMapMetadata` with `leafRecordId`, `rootId`, `rootPrefix`). `CrossMapHandler` is the last resort. |
-| **create decision** | Creating a new core entity: `CREATE` / `NO_CREATE`, `creation_params` (`program_id` null → new program under `parent_id`; `program_id` set → new canonical id under that program), `CreateDecisionContext`, `programCreatePayload`, `EpisodeCreateRequest` / `ShowCreateRequest` / `MovieCreateRequest`. |
-| **create-decision API** | `POST /v1/match` with the raw record → `decision` in {match, abstain, create}; the source of truth for a create. |
-| **skip_verifier** | The upstream matching service's flag that it resolved the record deterministically; the verifier chain stops and leaves candidates as produced. |
+| Term | Meaning and layer spellings | Owner | Reject |
+| --- | --- | --- | --- |
+| **candidate** | A proposed match between a record and a `canonical_id`. `candidate` in Python and JSON. | verifier service | suggestion, hit |
+| **candidate_status** | Enum: `NORMAL`, `UPSTREAM_VERIFIED`, `VERIFIED`, `UNSUPPORTED_VERIFIED`; promotion only ever goes to `VERIFIED`. `candidate_status` in Python, `candidateStatus` in JSON. | verifier service | state, flag |
+| **match_type** | Enum: `cross-map`, `llm-rule`, `rule-based`, `synonym`, `episode-family match`; how the candidate was produced. `match_type` in Python, `matchType` in JSON. | verifier service | method, strategy |
+| **create decision** | `CREATE` or `NO_CREATE`, returned by the create-decision API; never inferred locally. `create_decision` in Python, `createDecision` in JSON. | create-decision API | create flag, action |
+| **guardrail** | A finalization handler that can demote or restore a candidate before publish. `guardrail` in Python and JSON. | verifier service | filter, check |
+| **golden set** | A curated, labeled set of records with expected decisions; every match-type or scoring change is measured on it first. `golden_set` in Python, `goldenSet` in JSON. | verifier service | sample set, test set |
 
 Compare enum values, not raw strings; the string is the serialized form, not the contract.
 
-✅
+**✅ Positive — compare against the enum member.**
 
 ```python
-if candidate.candidate_type is CandidateType.VERIFIED:
+if candidate.candidate_status is CandidateStatus.VERIFIED:
     ...
 ```
 
-❌
+**❌ Negative — a raw string that silently stops matching.**
 
 ```python
-if candidate.candidate_type == "verified":   # wrong case; never true
-    ...
-if candidate.candidate_type == "VERIFIED":   # raw string; a new enum value breaks this silently
-    ...
+if candidate.candidate_status == "verified":   # wrong case; never true
+if candidate.candidate_status == "VERIFIED":   # raw string; a new enum value breaks this
 ```
 
-Do not copy a rule that another service owns; call it.
+Do not copy a rule that another service owns; call it. The create-decision API owns the create
+decision, and the upstream matching service owns the match decision.
 
-✅
+**✅ Positive — call the create-decision API for the create decision.**
 
 ```python
-# The create-decision API owns the create rules.
-decision = create_decision_client.match(raw_record)
+# The create-decision API owns the create rule; call it.
+decision = create_decision_client.decide(record)
 ```
 
-❌
+**❌ Negative — a local copy of the create rule drifts.**
 
 ```python
-# A local copy of the create rules drifts the next time the API changes.
-if candidate.confidence >= 0.9 and candidate.match_type == MatchType.RULE_BASED:
-    create(...)
+if candidate.match_type is MatchType.RULE_BASED and candidate.confidence >= 0.9:
+    create(record)
 ```
 
-Ask yourself: who owns this decision — the verifier service, the upstream matching service, or the create-decision API? What does the caller see when a guardrail demotes a candidate and `original_payload` is not restored? If a new `candidate_type` lands, what breaks first: the enum comparison or the guardrail?
+Ask yourself: if a new `candidate_status` or `match_type` value lands, what breaks first — the enum
+comparison or a guardrail? Which service owns the create decision, and what happens if a caller
+copies the rule?
 
-## Pipeline, evidence and scoring
+### The audit record
 
-| Term | Meaning |
-| --- | --- |
-| **pipeline context** | `PipelineContext`: `trace_id`, `original_payload`, `payload`, `errors`, `decision_path`, `guardrail_rejection`, `create_decision`, `s3_bucket`, `s3_key`, `log`. |
-| **processing / finalization chain** | The early-stop handlers vs the always-run tail (recovery → enrichment → guardrails → Firehose → publish → S3 delete). |
-| **handler / `_execute`** | One step in the chain; returns `handle_next(context)` or `PipelineState.STOP`. |
-| **source of truth** | The repo that owns a decision: the upstream matching service for `skip_verifier`, the create-decision API for a create. |
-| **Fellegi-Sunter** | Probabilistic record-linkage scoring for candidate pairs (`fellegi_sunter.py`). |
-| **bitmap / bitmap history** | The canonical presence bitstring for a record (`bitmap.py`, `bitmap_history`, `get_llr_batch`, `get_field_summary`); Postgres-backed history of bitmap snapshots. |
-| **parent-id trust engine / consensus** | How a parent id is chosen: `parent_id_trust_engine`, `parent_id_consensus`, `voting_consensus`, `vc_consensus`, `probable_match`. |
-| **evidence store** | Retrieval evidence in OpenSearch: raw responses, ground truth, `/evidence` boosted query, `/evidence/cascade` 4-tier relaxation; `EvidenceStore` protocol. |
-| **response ETL** | Response JSONL → SQS → manifest → Glue → Iceberg/S3 Table (latest + oldest by `record_id`). |
-| **reference data / programs index** | Reference data loaded into OpenSearch (`seed/programs/finals`), `programs_<date>` index. |
-| **firehose audit** | The audit record (decision path, guardrail rejection, `simple_reasoning`, `create_decision_api_decision`) that must never reach Kafka. |
-| **golden set** | A curated, labelled set of records and expected decisions; every scoring or match-type change is measured against it before merge. |
+| Term | Meaning and layer spellings | Owner | Reject |
+| --- | --- | --- | --- |
+| **audit record** | Immutable record of the match, guardrail and create decisions; every field name here must match the glossary row. `audit_record` in Python, `auditRecord` in JSON. | verifier service | log line, event |
 
-Name the field and describe it in the schema; a field with no description is a field two people will read differently.
+Name the field and describe it in the schema; a field with no description is a field two people
+will read differently.
 
-✅
+**✅ Positive — the schema description matches the glossary row.**
 
 ```python
-class GuardrailResult(BaseModel):
-    guardrail_rejection: str | None = Field(
-        default=None,
-        description=(
-            "Set when a guardrail rejects or demotes a candidate; "
-            "read by the firehose audit record."
-        ),
+class RecordData(BaseModel):
+    metadata: dict[str, str] = Field(
+        default_factory=dict,
+        description="Free-form source payload; never parsed for identity.",
     )
 ```
 
-❌
+**❌ Negative — a rejected synonym and no description in the schema.**
 
 ```python
-class GuardrailResult(BaseModel):
-    gr: str | None = None   # unknown field in the audit; no description says what it means
+class RecordData(BaseModel):
+    extras: dict[str, str] = Field(default_factory=dict)   # no description says what it means
 ```
 
-Ask yourself: what does the caller see when this handler returns `PipelineState.STOP` — is the audit record still written? What would disprove that the evidence store's boosted query beats the cascade? What breaks first at 10x candidate volume: the scorer, the bitmap history, or the response ETL? Which of these terms appears in the firehose audit and must not be renamed silently?
+Ask yourself: what does the audit record contain when a guardrail rejects a candidate? Which field
+in the audit record is easiest to rename without a test noticing?
 
-## Services and edges
+### Services and edges
 
-| Term | Meaning |
-| --- | --- |
-| **upstream matching service** | Source of the candidate contract, `raw_candidates`, `skip_verifier`, and the original payload; owns the matching decision when `skip_verifier` is set. |
-| **verifier service** | This pipeline: parses candidates, runs handlers and guardrails, owns the verification decision. |
-| **create-decision API** | `POST /v1/match` with the raw record → `decision` in {match, abstain, create}; owns the create rules. |
-| **contextual matcher** | Retrieval side: evidence store queries, `/evidence`, `/evidence/cascade`, golden-set scoring. |
-| **model gateway** | An internal endpoint exposing an OpenAI-compatible API so the LLM checks can call the model provider. |
-| **evidence store** | The OpenSearch index holding raw responses, ground truth and indexed evidence. |
-| **primary client** | The main caller; `ALLOWED_CLIENTS` allowlist, `match-requests` bucket, output prefix. |
-| **shadow client** | A second caller that receives the same traffic for comparison; the `shadow` output path. |
-| **per-environment AWS accounts** | dev, staging, prod — one group space and one Vault role per environment. |
+| Term | Meaning and layer spellings | Owner | Reject |
+| --- | --- | --- | --- |
+| **upstream matching service** | Produces `candidate` rows and the original payload; owns the match decision when it marks a candidate `UPSTREAM_VERIFIED`. | upstream matching service | upstream service |
+| **verifier service** | Parses candidates, runs guardrails, owns the verification decision and writes the audit record. | verifier service | pipeline service |
+| **create-decision API** | Owns the create decision (`CREATE` / `NO_CREATE`) and the canonical ids (`canonical_id`, `parent_id`, `program_id`). | create-decision API | create service |
+| **contextual matcher** | Retrieval side: queries the evidence store and scores the golden set. | contextual matcher | matcher service |
+| **model gateway** | Internal endpoint exposing an OpenAI-compatible API for the LLM checks; owns the model-call contract. | model gateway | LLM proxy |
+| **evidence store** | The index holding raw responses, ground truth and indexed evidence; reached through the contextual matcher. | evidence store | evidence cache |
+| **primary client** | The main caller that sends records for matching. | primary client | main caller |
+| **shadow client** | A second caller that receives the same traffic for comparison; never a source of truth. | shadow client | mirror client |
 
-If a rule belongs to an edge, name the service that owns it in the comment and call that service.
+If a rule belongs to a service edge, name the owning service in the comment and call that service.
 
-✅
+**✅ Positive — honour the status the upstream matching service set.**
 
 ```python
-# skip_verifier is the upstream matching service's decision; we just honour the flag.
-if payload.skip_verifier:
+# The upstream matching service already resolved this candidate.
+if candidate.candidate_status is CandidateStatus.UPSTREAM_VERIFIED:
     return handle_next(context)
 ```
 
-❌
+**❌ Negative — re-deriving the same decision gives one status two owners.**
 
 ```python
-# Re-deriving the upstream decision from confidence here
-# gives two sources of truth for the same fact.
-if payload.confidence > 0.95:
-    ...
+if candidate.confidence > 0.95:
+    candidate.candidate_status = CandidateStatus.VERIFIED
 ```
 
-Ask yourself: which service owns this concept — and is there a call I should make instead of a rule I should copy? Does `skip_verifier` come from the upstream matching service or from this one? If the model gateway changes its endpoint shape, who has to change with it?
+Ask yourself: which service owns this rule — the verifier service, the create-decision API, or the
+upstream matching service? If the model gateway changes its endpoint shape, who has to change with
+it? Which client — primary or shadow — sees a schema change first?
 
-## How to adapt this to another stack or domain
+## How to adapt this to another stack
 
-The tables change; the invariant does not: one concept, one canonical name, one owning repo, and every layer spelling derived from it. For payments, replace the concept groups with payment intent, merchant, settlement, refund and ledger entry; for search, with document, index, query and ranking feature; for an ML feature store, with feature, feature view, entity key and training set. In Go or Java, keep the same canonical names in `struct`/`record` fields and in JSON tags, and document the casing convention at the top of the file. On-prem queues and other clouds change the edges (the broker, the object store, the index), not the names in the middle. Add a term when a new concept enters the code or when a rename lands; delete a term when the type is deleted or only lives in a migration that no code reads. Keep one glossary per bounded context — if the same word means two things in two domains, that is two tables, not one row.
+The tables change; the invariant does not: one concept, one canonical name, one owning repo, and
+every layer spelling derived from it. The rules above — one row per concept, layer spellings, owner,
+rejected synonyms, enum values, sentinel rules, field descriptions, same-MR update — carry to any
+language, store or domain.
 
-Ask yourself: if I change the language or the broker, which column of every table still has to stay the same? Which term here would a search team read differently, and does the table say which meaning this repo uses?
+For payments, the concept groups become payment intent, merchant, settlement, refund and ledger
+entry. For search, they become document, index, query and ranking feature. For an ML feature store,
+they become feature, feature view, entity key and training set. In Go or Java, keep the canonical
+names in `struct` or `record` fields and in JSON tags, and write the casing convention at the top of
+the file. Moving to an on-prem queue or a different cloud changes the services and edges (the
+broker, the object store, the index), not the names in the middle.
+
+Add a row when a new concept enters the code or a rename lands; delete it when the type is deleted
+or lives only in a migration no code reads. Keep one glossary per bounded context: if the same word
+means two things in two domains, that is two tables and two owners, not one row.
+
+Ask yourself: if I change the language or the message broker, which column of every table still has
+to stay the same? Which term here would a team in another domain read differently, and does the row
+say which meaning this repo uses?
 
 ## Pushback
 
-- Two names for the same concept — pick one, update the glossary in the same MR, and keep the old name only as a migration alias with a removal date.
-- A term that appears only in a doc and not in code — either the code is wrong or the doc is; a glossary row is not a substitute for a type.
-- An invented spelling — if the owning repo has a name, use it; do not normalise it to your taste in a second place.
-- A stale glossary entry — a term that no longer exists teaches the team to distrust the whole file, so delete it with the rename.
-- A concept declared in two services — name the owner; the other service is a client, not a second definition.
-- A glossary row that explains behaviour instead of identity — behaviour belongs in the code and its tests.
+- Two names for the same concept — pick one, update the glossary in the same MR, and keep the old
+  name only as a migration alias with a removal date.
+- A term that appears only in a doc and not in code — either the code is wrong or the doc is; a
+  glossary row is not a substitute for a type.
+- An invented spelling — if the owning repo has a name, use it; do not normalise it to your taste in
+  a second place.
+- A stale glossary row — a term that no longer exists teaches the team to distrust the whole file, so
+  delete it with the rename.
+- A concept declared in two services — name the owner; the other service is a client, not a second
+  definition.
+- A row that explains behaviour instead of identity — behaviour belongs in the code and its tests.
+- A raw string where an enum exists — switch to the enum and add the value to the row.
+- A rejected synonym that came back in a new MR — point at the row and fix the new name before merge.
 
-Ask yourself: if two services name the same concept differently, which one changes — and is the rename in the same MR as the glossary row? Would a reader who only opens this file be able to tell which service owns each term?
+Ask yourself: if two services name the same concept differently, which one changes — and is the
+rename in the same MR as the glossary row? Would a reader who opens only this file know which
+service owns each term?
 
 ## Checklist
 
-- [ ] Every term I added or used matches the owning repo's spelling (snake_case in Python, camelCase in JSON).
-- [ ] Every new term has a row in the right concept table, with a one-line meaning.
+- [ ] Every term I added or used matches the owning repo's spelling (layer casing from the row).
+- [ ] Every new term has one row in the right concept table, with a one-line meaning.
 - [ ] The row names the owning repo or service.
+- [ ] Per-layer spellings are listed (Python `snake_case`, JSON `camelCase`, SQL column, or whatever the layer uses).
 - [ ] Synonyms I rejected are listed (or there is an explicit note that there are none).
-- [ ] The enum values are named (e.g. `candidate_type`, `match_type`), not raw strings.
-- [ ] The sentinels (`-1` for `elang`, season/episode) are documented where they are used.
+- [ ] The enum values are named (e.g. `candidate_status`, `match_type`), not raw strings.
+- [ ] Sentinel rules and nullable fields are documented in the row where they are used.
 - [ ] The field description in the schema matches the glossary row.
-- [ ] The glossary change is in the same MR/PR as the rename.
-- [ ] The terms are in `grep`-able form; no company, product or personal names are in the file.
+- [ ] The glossary change is in the same MR or PR as the rename.
+- [ ] The terms are grep-able; no company, product or personal names are in the file.
+- [ ] No term is defined in two tables; the surviving row links to its owner.
 - [ ] Stale rows for deleted types are removed, not left behind.
 
 ## Related skills
 
+The `principal-software-engineer:playbook` routing table is the single map of all ten skills. The
+closest neighbours for this file:
+
 | Skill | When to load it |
 | --- | --- |
-| `principal-software-engineer:playbook` | The overall review and delivery habits this glossary serves. |
-| `principal-software-engineer:coding` | Naming, types and schema changes that this glossary pins down. |
-| `principal-software-engineer:system-design` | Where the services and edges in these tables meet. |
+| `principal-software-engineer:coding` | Naming, types and schema changes that these rows pin down. |
+| `principal-software-engineer:system-design` | Where the services and edges in the example glossary meet. |
 | `principal-software-engineer:testing` | Golden sets and tests that assert the named values. |
-| `principal-software-engineer:code-review` | Reviewing a rename or a new term in a diff. |
-| `principal-software-engineer:observability` | Metric dimensions (`catalog`, `match_type`) and audit records. |
-| `principal-software-engineer:infrastructure` | Per-environment accounts, buckets and Vault roles named here. |
-| `principal-software-engineer:llm-verification` | LLM checks behind `episode-family match` and `llm-rule`. |
+| `principal-software-engineer:observability` | Metric dimensions (`canonical_id`, `match_type`) and audit records. |
 | `principal-software-engineer:delivery` | Shipping a rename and its glossary change together. |

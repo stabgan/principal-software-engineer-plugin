@@ -1,6 +1,6 @@
 ---
 name: llm-verification
-description: Use when building or changing LLM verification with DSPy — DSPy signatures and ChainOfThought modules, saved optimized programs loaded from JSON paths in the repo, MIPROv2/COPRO/GEPA optimization, a two-stage cheap-then-confirm model strategy, rule IDs in explanations, structured VerifyOut output, model gateway / LiteLLM model config, secrets from Secrets Manager, module-level LM and program caches, and evaluation gates. Load for anything touching prompts, models, training or LLM verification.
+description: Use when building or changing LLM verification with DSPy or another LLM-verification framework — typed decisions, saved programs, evaluation gates.
 ---
 
 # LLM verification the way a principal engineer builds it
@@ -8,9 +8,8 @@ description: Use when building or changing LLM verification with DSPy — DSPy s
 Most verification systems start as a prompt and end as an unmeasurable pile of
 rules. This skill is the opposite: the program is data in the repo, the model
 is a sealed port, the explanation cites rule IDs, and every change is gated on
-a golden set. The examples below are generic: the verifier service, the
-contextual matcher, the create-decision API and the upstream matching service
-are all replaceable names.
+a golden set. Distilled from architecture docs, pipeline READMEs and review
+discussions; every service, product and field name is a generic placeholder.
 
 ## The principle
 
@@ -25,25 +24,27 @@ makes it, and the metric that says whether it is better.
 
 Put each layer in its own file and keep the package boundaries obvious:
 
-- **DSPy** (`dspy==3.1.3`) for the program; **LiteLLM** for the call. The model is brokered by a model gateway (a Bedrock proxy or equivalent), never called directly: `model="openai/us.anthropic.claude-haiku-5-5"`; `dspy.LM(model=model, api_base=secrets["api_base"], api_key=secrets["api_key"], max_tokens=DEFAULT_MAX_TOKENS, temperature=DEFAULT_TEMPERATURE, extra_body=ANTHROPIC_THINKING_BODY)`.
-- **Signature** (one per task) in `prompt/signature/<name>.py`; **module** in `prompt/module/<name>.py` (`dspy.Module`). `forward()` takes typed Pydantic models (`RecordData`, `TopCandidate`) and delegates input mapping to a `SignatureExtractor`.
-- **Programs are data in the repo**, not code. Optimized program JSON at `data/programs/<name>/optimized_program.json`; default path const `DEFAULT_PROGRAM_PATH = "data/programs/verifier-program_v1_MIPROv2_ChainOfThought"`, overridable via `VERIFIER_PROGRAM_PATH` / `SIMPLE_MATCH_PROGRAM_PATH`. In Lambda resolve under `LAMBDA_TASK_ROOT`; missing file → `RuntimeError` naming the env var. New optimized programs go in as a "req file"; program and seed data live under DVC (`dvc.yaml`, `data/`).
-- **Loading** is module-level, once per process: `dspy.load(program_path, allow_pickle=True)` cached in `provider.py`; `dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=True)` ("disk cache off: Lambda's filesystem is read-only"); `dspy.configure(callbacks=[...], track_usage=True)` per request.
+- **DSPy** (`dspy==3.1.3`) for the program; **LiteLLM** for the call. The model is brokered by a model gateway (a Bedrock proxy or equivalent), never called directly: `model="openai/us.anthropic.claude-haiku-5-5"`; `dspy.LM(model=model, api_base=secrets["api_base"], api_key=secrets["api_key"], max_tokens=DEFAULT_MAX_TOKENS, temperature=DEFAULT_TEMPERATURE, extra_body=ANTHROPIC_THINKING_BODY)`. A local vLLM endpoint uses `dspy.LM(model="openai/<model>", api_base=…)` with placeholder `api_key="local"`; switch the base URL by env (`MODEL_BASE_URL`), never in code. Pin the version and assert the exact `dspy.LM` kwargs in tests (a newer version dropped `num_retries`).
+- **Signature** (one per task) in `prompt/signature/<name>.py`; **module** in `prompt/module/<name>.py` (`dspy.Module`). `forward()` takes typed Pydantic models (`RecordData`, `TopCandidate`) and delegates input mapping to a `SignatureExtractor`; call `module.forward(...)`, not `__call__`.
+- **Programs are data in the repo**, not code. Optimized program JSON at `data/programs/<name>/optimized_program.json`; default path const `DEFAULT_PROGRAM_PATH = "data/programs/verifier-program_v1_MIPROv2_ChainOfThought"`, overridable via `VERIFIER_PROGRAM_PATH` / `SIMPLE_MATCH_PROGRAM_PATH`. In Lambda resolve under `LAMBDA_TASK_ROOT`; missing file → `RuntimeError` naming the env var. New optimized programs go in as a "req file"; `.dvc` / `dvc.yaml` pins the training set, golden set and programs (git-ignored, tracked via DVC), `dvc pull` runs in the Docker build, and an `optimization` docker stage or compose profile runs MIPROv2, COPRO and GEPA. A program may also be a JSON state file (`module.save()`, `ProgramMatcher().load()`) rather than `dspy.load()`'s pickle directory.
+- **Loading** is module-level, once per process: `dspy.load(program_path, allow_pickle=True)` cached in `provider.py`; `dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=True)` ("disk cache off: Lambda's filesystem is read-only"); `dspy.configure(callbacks=[...], track_usage=True)` per request; `dspy.context(lm=...)` re-binds the LM for a call on top of `dspy.settings.configure(llm=...)`.
 - **Structured output**: `VerifyOut` with `prediction: Literal["match", "no_match"]` and `explanation: str` ("concise explanation citing rule IDs (R1, R2, …)"). `to_verify_out` maps `is_match`/`reasoning` → `VerifyOut`, defaulting to "No reasoning provided". Never trust a raw free-text answer.
-- **Rule IDs** live in a registry (`RULES_REGISTRY` in `verifier.prompt.rules`) with stable IDs (R1, R2, …); the explanation cites them; rules and program change in the same MR/PR.
+- **Rule IDs** live in a registry (`RULES_REGISTRY` in `verifier.prompt.rules`) with stable IDs (R1, R2, …); the explanation cites them; rules and program change in the same MR/PR. A new rule discovered by analyzing a Firehose dataset (`audit_analyzer.py`, DuckDB) goes into `RULES_REGISTRY` with a test named after the incident (`record_id`).
 - **LLM-gated handlers** — one per match type where the LLM decides, e.g. `episode-family-match`: "LLM-verify the first candidate when it is `UPSTREAM_VERIFIED` with match type `episode-family-match`; if the LLM confirms, STOP; if it rejects, downgrade to `NORMAL` and continue". Confirm/reject log `EpisodeFamilyMatchConfirmed` / `EpisodeFamilyMatchDemoted`.
 - **Verification reason** is written back on the candidate (`candidate.verification_reason = result.explanation`) and kept out of Kafka output (Firehose audit only); `simple_reasoning` is chain-of-thought for audit only, also out of Kafka.
 - **Skip the LLM when the owner says so**: an upstream `skip_verifier` flag stops the chain before any LLM work; the verifier is a handler, so don't re-implement skip logic inside it.
 - **Caching**: model/provider cache at module level, memory-only in Lambda. "Disable caching for non-Anthropic models" in the model gateway: honor Anthropic cache-control; for any other model ignore `cache_control` but say so — "leave it explicit so the caller sees their parameter and value are wrong or ignored".
-- **Secrets**: `LLM_SECRET_NAME` (Secrets Manager), `AWS_REGION_LOCATION`, keys `api_base` and `api_key`, typed `RuntimeError` naming the secret, cached in `_secrets_cache`; never in code. "Add url for secrets."
-- **Model upgrades**: a version bump is its own commit/MR ("Upgrade to haiku 5.5", "Support for Claude Haiku 5.5", "Claude 4 models fix"), validated on golden before rollout; the model ID is a metric dimension so the comparison is visible. Env `LLM_MODEL` with default const (`DEFAULT_MODEL`), `SIMPLE_MATCH_MODEL`.
-- **Model as an API dependency**: an inference service (endpoint, URL `INFERENCE_SERVICE_URL`, timeout `INFERENCE_TIMEOUT_SECONDS`, flag `ENABLE_INFERENCE`) is a port; failure raises typed dependency errors (HTTP 503 when strict). Constrain the payload: one call does the heavy work, "only return what is needed instead of the entire payload" — the lambda timeout fix took 94% of errors from 90–100s to ~10s.
-- **Tracing and metrics**: `LLMMetricsCallback(catalog_id, log)` records `LLMCalls`, `LLMTokensIn`, `LLMTokensOut`; `finalize_metrics()` runs in a `finally` so metrics emit even on error; per-candidate `CandidateConfidence` (0.0–1.0) and `match_position` (first/second/none).
+- **Secrets**: `LLM_SECRET_NAME` (Secrets Manager), `AWS_REGION_LOCATION`, keys `api_base` and `api_key`, typed `RuntimeError` naming the secret, cached in `_secrets_cache`; never in code, and the secret entry carries the URL.
+- **Model upgrades**: a version bump is its own commit/MR ("Upgrade to model X", "Add support for a new model version", "Fix model version wiring"), validated on golden before rollout; the model ID is a metric dimension so the comparison is visible. Env `LLM_MODEL` with default const (`DEFAULT_MODEL`), `SIMPLE_MATCH_MODEL`; per-rule model names come from the rule or env (`SPELLING_AND_GRAMMAR_MODEL_NAME`).
+- **Model as an API dependency**: an inference service (endpoint, URL `INFERENCE_SERVICE_URL`, timeout `INFERENCE_TIMEOUT_SECONDS`, flag `ENABLE_INFERENCE`) is a port; failure raises typed dependency errors (HTTP 503 when strict). Constrain the payload: one call does the heavy work, "only return what is needed instead of the entire payload" — a payload trim took the slowest calls from about 100 s to 10 s (illustrative example).
+- **Tracing and metrics**: use the LLM metrics callback, metric names and finalize-in-`finally` contract owned by `principal-software-engineer:observability`; the verifier-specific rule is that a failed candidate is counted and recorded, never dropped.
 - **Errors**: a model or inference failure inside a candidate verify is caught, logged (`verifier_prediction_failed`), calls `context.add_error`, records `VerifierMatchPosition{match_position: "error"}` with `error_type`; the candidate returns `None` and the handler returns STOP. Don't crash on one bad candidate, and return a no-match decision without an exception path.
 
 **Why:** the model is the least predictable dependency in the system. Letting
 it leak into handler code, Kafka payloads or raw strings turns a bad call into
-a bad decision you cannot trace or roll back.
+a bad decision you cannot trace or roll back. DSPy saved-program formats and
+`dspy.LM` kwargs also differ between versions; pinning the version and
+asserting the exact call keeps local and Lambda behaviour the same.
 
 ✅ Positive — the handler reads a typed decision and never parses text:
 
@@ -74,14 +75,41 @@ if not os.path.exists(program_path):
 ❌ Negative — the program path is baked into code with no override:
 
 ```python
-program_path = "/app/data/programs/verifier-program_v1_MIPROv2_ChainOfThought"
+program_path = "data/programs/verifier-program_v1_MIPROv2_ChainOfThought"
 # new program needs a code change; missing file fails with a bare path error
+```
+
+✅ Positive — explicit per-call context and a locked format:
+
+```python
+with dspy.context(lm=local_lm):          # re-binds without touching global config
+    result = module.forward(record=record)  # forward, not __call__
+```
+
+❌ Negative — assuming the pickle directory always exists:
+
+```python
+dspy.load(program_path)  # fails on a JSON state file; no env override, no RuntimeError with the var name
+```
+
+✅ Positive — the test asserts the exact `dspy.LM` call kwargs:
+
+```python
+assert call_kwargs["num_retries"] == 2  # a version change that drops it fails here
+```
+
+❌ Negative — assuming `num_retries` is accepted in every version:
+
+```python
+dspy.LM(model=model, api_base=..., api_key=..., num_retries=2)  # new version ignores or rejects it
 ```
 
 **Ask yourself:** if the model returns something unexpected, what does the
 caller see — a typed no-match, a logged error and a metric, or a crash? Which
 layer owns the decision — the handler, the module or the model? If the model
-ID changes, where would the before/after comparison show up?
+ID changes, where would the before/after comparison show up? Which version of
+the program format is in the image, and if the file is missing does the error
+name the env var?
 
 ## Training and evaluation
 
@@ -139,17 +167,15 @@ failure is discovered today, which set — golden or regression — does it beco
 ## Rule-driven refinement loop (LangGraph)
 
 Before the handler-style verifier, a refinement loop
-(`translation/llm/graph.py`) ran around a CSV of rules. Reuse this shape when
+(`pipeline/graph.py`) ran around a CSV of rules. Reuse this shape when
 the LLM must *improve* text under rules rather than judge a match:
 
-- **Rules are data.** `RuleConfigLoader` reads `translation_rules.csv` with
-  columns `rule-id, language, program-type, prompt, judge-prompt,
-  judge-pass-score, primary-editor-model, backup-editor-model,
-  primary-judge-model, backup-judge-model`. Empty language/program-type means a
-  global rule; comma-separated languages; `language=None` and
-  `program_type=None` match only globals (`get_rules(language, program_type)`).
-  Duplicate `rule-id` raises; missing columns or a bad score raise with the
-  row number.
+- **Rules are data.** `RuleConfigLoader` reads `rules.csv` with columns
+  `rule-id, language, program-type, prompt, judge-prompt, judge-pass-score,
+  primary-model, backup-model`. Empty language/program-type means a global
+  rule; comma-separated languages; `language=None` and `program_type=None`
+  match only globals (`get_rules(language, program_type)`). Duplicate
+  `rule-id` raises; missing columns or a bad score raise with the row number.
 - **Two-node subgraph per rule**: `judge_text` → conditional
   `should_loop_decision` → `refine_text` (loop) or `END`. The judge passes
   when `score >= rule.judge_pass_score`; loop while `attempts < 3`; on pass or
@@ -161,8 +187,8 @@ the LLM must *improve* text under rules rather than judge a match:
   the loop, the same "guardrails last" shape as the verifier pipeline).
 - **Models per rule with primary/backup**:
   `dspy.LM(model=f"openai/{name}", api_base=..., num_retries=2,
-  api_key=...)`; `dspy.load("/app/data/fixPromptProgram/")` and
-  `judgePromptProgram/`; `with dspy.context(lm=...)` around `forward()`.
+  api_key=...)`; `dspy.load("data/programs/fix_prompt/")` and
+  `data/programs/judge_prompt/`; `with dspy.context(lm=...)` around `forward()`.
 - **Degrade, don't crash**: editor or judge exceptions and `None` predictions
   keep the old text, increment attempts and continue.
 
@@ -206,66 +232,6 @@ if attempts == 0 and total_issues > 0:  # second iteration bypasses the check
 stops the loop? When a backup model is used, is that visible in the metric?
 Who owns the CSV — and who else changes when a new column arrives?
 
-## DSPy quirks
-
-DSPy has sharp edges; budget for them instead of discovering them in review:
-
-- `dspy.load(path)` loads a saved program directory, then call
-  `module.forward(...)` (not `__call__`); `dspy.context(lm=...)` re-binds the
-  LM per call on top of `dspy.settings.configure(llm=...)`.
-- A local vLLM endpoint (`https://vllm-…/v1/`) with
-  `dspy.LM(model="openai/<model>", api_base=…)` and placeholder
-  `api_key="local"`; switch the base URL by env, never in code
-  (`Config.model_base_url`).
-- `dspy.LM` takes `model`, `api_base`, `api_key`; a newer version dropped
-  `num_retries` — tests assert the exact call kwargs, so pin the version.
-- A program may be a JSON state file (`module.save()`,
-  `ProgramMatcher().load()`) rather than `dspy.load()`'s pickle directory —
-  "which expects the pickle directory format". Program, metadata and `.dvc`
-  are git-ignored and tracked via DVC; `dvc pull` in the Docker build.
-- `.dvc` / `dvc.yaml` pins the training set, golden set and programs; an
-  `optimization` docker stage or compose profile runs MIPROv2, COPRO, GEPA.
-- Model names per rule come from the rule or env
-  (`SPELLING_AND_GRAMMAR_MODEL_NAME`, `LLM_MODEL`); `api_base` comes from
-  env (`MODEL_BASE_URL`).
-- When a new pattern rule is discovered by analyzing a Firehose dataset
-  (`firehose_analyzer.py`, DuckDB), the rule goes into `RULES_REGISTRY` and a
-  test named after the incident (`record_id`) is added.
-
-**Why:** DSPy saved-program formats differ between versions, and a
-`dspy.LM` call that differs by one kwarg can fail only in the deployed
-environment. Pinning the version and asserting the exact call keeps the
-local and Lambda behaviour the same.
-
-✅ Positive — explicit per-call context and a locked format:
-
-```python
-with dspy.context(lm=local_lm):          # re-binds without touching global config
-    result = module.forward(record=record)  # forward, not __call__
-```
-
-❌ Negative — assuming the pickle directory always exists:
-
-```python
-dspy.load(program_path)  # fails on a JSON state file; no env override, no RuntimeError with the var name
-```
-
-✅ Positive — the test asserts the exact `dspy.LM` call kwargs:
-
-```python
-assert call_kwargs["num_retries"] == 2  # a version change that drops it fails here
-```
-
-❌ Negative — assuming `num_retries` is accepted in every version:
-
-```python
-dspy.LM(model=model, api_base=..., api_key=..., num_retries=2)  # new version ignores or rejects it
-```
-
-**Ask yourself:** which version of the program format is in the image? If the
-program file is missing, does the error name the env var or just the path?
-What happens when the vLLM base URL changes between local and deployed?
-
 ## Tuning the metric before the prompt
 
 When the model misbehaves, the first move is the **metric**, not the prompt:
@@ -282,10 +248,11 @@ entity.
   (`is_match` label vs prediction)". Separate evaluation metrics from the
   training metric.
 - Training data: goldens stratified by `(entity_type, is_match)`; error
-  examples from false negatives feed `scripts/analyze_fns.py` to propose rule
-  updates; `scripts/fix_golden_fp_to_tp.py` rewrites golden JSONL/TSV with a
-  dry run, per-`record_id` validation, and a temp file plus `os.replace` — no
-  partial writes.
+  examples from false negatives feed `scripts/analyze_false_negatives.py` to
+  propose rule updates; `scripts/check_false_positives.py` flags golden labels
+  that disagree with the rule. Follow `principal-software-engineer:playbook`
+  for the golden-set rule and `principal-software-engineer:testing` for the
+  golden-data edit mechanics.
 - When a golden label itself is wrong, fix the label and the rule it came
   from, not just the single example.
 
@@ -363,18 +330,6 @@ type InferencePort interface {
 const text = await client.messages.create({ ... }) // no schema, no seam, untestable
 ```
 
-✅ Positive — another harness keeps the same gate:
-
-```go
-// gate: save the program file only when golden precision >= baseline and FP count <= baseline
-```
-
-❌ Negative — porting the prompt without the evaluation harness:
-
-```ts
-// "same prompt in TypeScript" — no golden set, no comparison, no confidence metric
-```
-
 **Ask yourself:** if you swap the model vendor tomorrow, how many files
 change? Which seam is the port, and which is just a helper?
 
@@ -382,9 +337,9 @@ change? Which seam is the port, and which is just a helper?
 
 What a principal engineer pushes back on in this area:
 
-- **LLM first, before deterministic layers.** Cheap deterministic paths
-  (pre-verified candidate, synonym match ≥ 90%, rule match, simple pattern)
-  run first; the expensive model only confirms or verifies a candidate.
+- **The LLM before deterministic layers.** Cheap deterministic matchers run
+  first in the order owned by `principal-software-engineer:system-design`; the
+  expensive model only confirms or verifies a candidate.
 - **Free-text model output trusted.** Every decision goes through
   `VerifyOut`; explanations cite rule IDs.
 - **A prompt edited without a metric.** If there is no before/after on the
@@ -433,8 +388,8 @@ a new match type lands?
       validated on golden.
 - [ ] Cache is memory-only in Lambda; non-Anthropic cache parameters ignored
       explicitly.
-- [ ] `LLMMetricsCallback` finalized in `finally`; call/token/confidence
-      metrics emitted.
+- [ ] LLM metrics follow `principal-software-engineer:observability`; a failed
+      candidate is counted, not dropped.
 - [ ] Failures caught per candidate: log, error, metric, no crash; no silent
       loss of the Kafka message.
 - [ ] Tests: mocked LLM, recorded fixtures, schema and decision paths
