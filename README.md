@@ -130,9 +130,11 @@ Or let the script write them for you (add `--global` for personal scope):
 ./scripts/install.sh gemini      # Gemini CLI
 ./scripts/install.sh copilot     # GitHub Copilot CLI
 ./scripts/install.sh windsurf    # Windsurf / Devin Desktop
+./scripts/install.sh devin       # Devin (.devin/skills/; --global → ~/.config/devin/skills/)
 ./scripts/install.sh cline       # Cline
 ./scripts/install.sh opencode    # OpenCode
 ./scripts/install.sh continue    # Continue
+./scripts/install.sh agents-md   # copy harnesses/AGENTS.md to ./AGENTS.md if absent
 ```
 
 #### Harness-specific notes
